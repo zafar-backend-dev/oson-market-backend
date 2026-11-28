@@ -28,6 +28,8 @@ public class PasswordAuthService {
     private static final String RESET = "reset";
     private static final String CHANGE_EMAIL = "change-email";
     private static final String DELETE_ACCOUNT = "delete-account";
+    private static final String PUBLIC_DELETE = "public-delete-account";
+    private static final String DELETION_LINK = "account-deletion-link";
     private static final String BACKUP_ADMIN = "backup-admin";
     private static final String RESTORE_ADMIN = "restore-admin";
 
@@ -63,7 +65,6 @@ public class PasswordAuthService {
         consume(challenge);
     }
 
-    private static final String PUBLIC_DELETE = "public-delete-account";
     private final EntityManager em;
     private final uz.osonmarket.recovery.DeletionLedger ledger;
     private final org.springframework.jdbc.core.JdbcTemplate db;
@@ -207,6 +208,79 @@ public class PasswordAuthService {
         credentials.revoke(user);
         consume(challenge);
     }
+
+    @Transactional
+    public void requestAccountDeletionLink(UUID userId, Locale locale) {
+        User user = users.findById(userId).orElseThrow(this::unauthorized);
+        if (!active(user) || !"USER".equals(user.getRole())) throw unauthorized();
+        issueDeletionLink(user.getEmail(), user, locale);
+    }
+
+    @Transactional
+    public void requestPublicAccountDeletionLink(String rawEmail, Locale locale) {
+        String email = normalize(rawEmail);
+        locks.lock("public-account-deletion:rate");
+        long recent = em.createQuery("select count(c) from AuthVerificationCode c where c.purpose = :purpose and c.issuedAt > :since", Long.class)
+                .setParameter("purpose", DELETION_LINK).setParameter("since", Instant.now().minusSeconds(60)).getSingleResult();
+        if (recent >= 30) throw AuthException.cooldown(60);
+        User candidate = users.findByEmail(email).orElse(null);
+        issueDeletionLink(email, active(candidate) && "USER".equals(candidate.getRole()) ? candidate : null, locale);
+    }
+
+    private void issueDeletionLink(String email, User user, Locale locale) {
+        locks.lock("challenge:" + DELETION_LINK + ":" + email);
+        Instant now = Instant.now();
+        var prior = challenges.findFirstByEmailAndPurposeAndIssuedAtIsNotNullOrderByIssuedAtDesc(email, DELETION_LINK);
+        if (prior.isPresent()) {
+            if (prior.get().getIssuedAt().plusSeconds(60).isAfter(now)) return;
+            challenges.findForUpdate(prior.get().getId()).filter(c -> c.getConsumedAt() == null).ifPresent(this::consume);
+        }
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String secret = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        var challenge = new AuthVerificationCode();
+        challenge.setEmail(email);
+        challenge.setPurpose(DELETION_LINK);
+        challenge.setCodeHash(passwords.encode(secret));
+        challenge.setIssuedAt(now);
+        challenge.setExpiresAt(now.plusSeconds(900));
+        challenge.setUser(user);
+        if (user != null) challenge.setCredentialVersion(user.getCredentialVersion());
+        challenges.saveAndFlush(challenge);
+        if (user != null) {
+            var profile = em.find(uz.osonmarket.domain.identity.UserProfile.class, user.getId());
+            String name = profile == null || profile.getFirstName() == null || profile.getFirstName().isBlank()
+                    ? user.getUsername() : profile.getFirstName();
+            Locale emailLocale = user.getPreferredLanguage() == null ? locale
+                    : Locale.forLanguageTag(user.getPreferredLanguage().getCode());
+            deletionDelivery.afterCommit(email, name, challenge.getId() + "." + secret, challenge.getExpiresAt(), emailLocale);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public DeletionLinkInfo inspectDeletionLink(UUID id, String secret) {
+        var challenge = challenges.findById(id).orElseThrow(this::invalidCode);
+        if (!DELETION_LINK.equals(challenge.getPurpose()) || challenge.getConsumedAt() != null
+                || !challenge.getExpiresAt().isAfter(Instant.now()) || !passwords.matches(secret, challenge.getCodeHash())) {
+            throw invalidCode();
+        }
+        User user = challenge.getUser();
+        if (!active(user) || !"USER".equals(user.getRole())
+                || !Objects.equals(user.getCredentialVersion(), challenge.getCredentialVersion())) throw invalidCode();
+        String email = challenge.getEmail();
+        return new DeletionLinkInfo(email.substring(0, 1) + "***" + email.substring(email.lastIndexOf('@')),
+                user.getPreferredLanguage() == null ? "uz" : user.getPreferredLanguage().getCode());
+    }
+
+    @Transactional
+    public DeletionConfirmation confirmDeletionLink(UUID id, String secret) {
+        var challenge = verify(id, secret, DELETION_LINK);
+        UUID accountId = challenge.getUser() == null ? null : challenge.getUser().getId();
+        return new DeletionConfirmation(queueDeletion(challenge), accountId);
+    }
+
+    public record DeletionLinkInfo(String maskedEmail, String language) {}
+    public record DeletionConfirmation(UUID receipt, UUID accountId) {}
 
     @Transactional
     public UUID requestAccountDeletion(UUID userId, Locale locale) {

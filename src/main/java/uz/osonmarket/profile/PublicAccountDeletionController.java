@@ -39,6 +39,32 @@ public class PublicAccountDeletionController {
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(new Receipt(receipt));
     }
 
+    @PostMapping("/request-link")
+    public ResponseEntity<Void> requestLink(@Valid @RequestBody EmailInput input, Locale locale) {
+        auth.requestPublicAccountDeletionLink(input.email(), locale);
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).build();
+    }
+
+    @PostMapping("/inspect")
+    public ResponseEntity<PasswordAuthService.DeletionLinkInfo> inspect(@Valid @RequestBody LinkInput input) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(auth.inspectDeletionLink(input.id(), input.secret()));
+    }
+
+    @PostMapping("/confirm")
+    public ResponseEntity<PasswordAuthService.DeletionConfirmation> confirm(@Valid @RequestBody ConfirmInput input) {
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
+                .body(auth.confirmDeletionLink(input.id(), input.secret()));
+    }
+
+    public record LinkInput(@NotNull UUID id,
+            @NotNull @jakarta.validation.constraints.Pattern(regexp = "[A-Za-z0-9_-]{43}") String secret) {}
+
+    public record ConfirmInput(@NotNull UUID id,
+            @NotNull @jakarta.validation.constraints.Pattern(regexp = "[A-Za-z0-9_-]{43}") String secret,
+            @NotNull @jakarta.validation.constraints.AssertTrue Boolean confirmed,
+            @jakarta.validation.constraints.Pattern(regexp = "privacy|unused|other") String reason) {}
+
     @PostMapping("/status")
     public ResponseEntity<Status> status(@Valid @RequestBody Receipt input) {
         var rows = db.queryForList("SELECT status FROM account_deletion_requests WHERE receipt = ?", String.class, input.receipt());
@@ -50,7 +76,7 @@ public class PublicAccountDeletionController {
     void removeOldPublicChallenges() {
         if (retentionEnabled) return;
         db.update("""
-                DELETE FROM auth_verification_codes WHERE purpose = 'public-delete-account'
+                DELETE FROM auth_verification_codes WHERE purpose IN ('public-delete-account', 'delete-account', 'account-deletion-link')
                     AND issued_at < now() - interval '1 hour'
                 """);
     }

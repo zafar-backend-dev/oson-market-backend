@@ -33,5 +33,11 @@ public class AccountDeletionController {
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(new PublicAccountDeletionController.Receipt(receipt));
     }
 
+    @PostMapping("/request-link")
+    public ResponseEntity<Void> requestLink(@AuthenticationPrincipal Jwt jwt, Locale locale) {
+        auth.requestAccountDeletionLink(UUID.fromString(jwt.getSubject()), locale);
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).build();
+    }
+
     public record Challenge(UUID challengeId) {}
 }

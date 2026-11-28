@@ -22,15 +22,27 @@ public class DeletionCodeDelivery {
 
     public void afterCommit(String email, String code, Locale locale) {
         long expiresAt = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        enqueue(() -> {
+            long remaining = TimeUnit.NANOSECONDS.toSeconds(expiresAt - System.nanoTime());
+            if (remaining > 0) mailer.sendCode(email, "delete-account", code, remaining, locale);
+        });
+    }
+
+    public void afterCommit(String email, String name, String token, java.time.Instant expiresAt, Locale locale) {
+        enqueue(() -> {
+            long remaining = java.time.Duration.between(java.time.Instant.now(), expiresAt).toSeconds();
+            if (remaining > 0) mailer.sendDeletionLink(email, name, token, remaining, locale);
+        });
+    }
+
+    private void enqueue(Runnable send) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
                 try {
                     queue.execute(() -> {
-                        long remaining = TimeUnit.NANOSECONDS.toSeconds(expiresAt - System.nanoTime());
-                        if (remaining <= 0) return;
                         try {
-                            mailer.sendCode(email, "delete-account", code, remaining, locale);
+                            send.run();
                         } catch (RuntimeException failure) {
                             LoggerFactory.getLogger(DeletionCodeDelivery.class).warn("Public deletion email delivery failed: {}",
                                     failure.getClass().getSimpleName());
