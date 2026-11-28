@@ -35,7 +35,7 @@ public class BackupAdminService {
     private final AtomicBoolean ticking = new AtomicBoolean();
 
     public BackupAdminService(JdbcTemplate db, TransactionTemplate transactions, DeletionLedger ledger,
-                              @Value("${app.deletion-ledger.restore-sha256:}") String checkpoint,
+                              @Value("${app.backup-admin.checkpoint-sha256:${app.deletion-ledger.restore-sha256:}}") String checkpoint,
                               @Value("${app.backup-admin.script:}") String script,
                               @Value("${OSON_BACKUP_DIR:}") String directory,
                               @Value("${app.backup-admin.offsite-receipts:}") String offsiteReceipts,
@@ -127,12 +127,17 @@ public class BackupAdminService {
     }
 
     public boolean verifiedArchive(Path archive) throws IOException {
+        return verifiedArchiveDigest(archive) != null;
+    }
+
+    public String verifiedArchiveDigest(Path archive) throws IOException {
         var checks = db.queryForList("""
                 select archive_sha256 from backup_admin_jobs
                 where archive=? and operation in ('CREATE','VERIFY') and state in ('DONE','FAILED')
                 order by finished_at desc limit 1
                 """, String.class, archive.getFileName().toString());
-        return !checks.isEmpty() && checks.get(0) != null && checks.get(0).equals(digest(archive));
+        return !checks.isEmpty() && checks.get(0) != null && checks.get(0).equals(digest(archive))
+                ? checks.get(0) : null;
     }
 
     private String digest(Path archive) throws IOException {

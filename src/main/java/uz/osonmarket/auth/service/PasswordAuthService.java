@@ -29,6 +29,25 @@ public class PasswordAuthService {
     private static final String CHANGE_EMAIL = "change-email";
     private static final String DELETE_ACCOUNT = "delete-account";
     private static final String BACKUP_ADMIN = "backup-admin";
+    private static final String RESTORE_ADMIN = "restore-admin";
+
+    @Transactional
+    public UUID requestRestoreAdminCode(UUID userId, Locale locale) {
+        User user = users.findById(userId).orElseThrow(this::unauthorized);
+        if (!active(user) || !"ADMIN".equals(user.getRole())) throw unauthorized();
+        return issue(user.getEmail(), RESTORE_ADMIN, user, null, locale);
+    }
+
+    @Transactional(noRollbackFor = AuthException.class)
+    public void authorizeRestore(UUID userId, UUID id, String code, String password) {
+        AuthVerificationCode challenge = verify(id, code, RESTORE_ADMIN, userId);
+        User user = currentUser(challenge);
+        if (!"ADMIN".equals(user.getRole())) throw unauthorized();
+        consume(challenge);
+        if (user.getPasswordHash() == null || !passwords.matches(password, user.getPasswordHash())) {
+            throw unauthorized();
+        }
+    }
 
     @Transactional
     public UUID requestBackupAdminCode(UUID userId, Locale locale) {

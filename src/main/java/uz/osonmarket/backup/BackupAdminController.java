@@ -2,6 +2,9 @@ package uz.osonmarket.backup;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.*;
 import java.util.List;
 import java.util.Locale;
@@ -10,6 +13,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -22,10 +26,16 @@ import uz.osonmarket.auth.service.PasswordAuthService;
 public class BackupAdminController {
     private final BackupAdminService backups;
     private final PasswordAuthService auth;
+    private final Path recoveryInbox;
 
-    public BackupAdminController(BackupAdminService backups, PasswordAuthService auth) {
+    public BackupAdminController(BackupAdminService backups, PasswordAuthService auth,
+                                 @Value("${app.recovery.inbox:}") String inbox) {
         this.backups = backups;
         this.auth = auth;
+        recoveryInbox = inbox.isBlank() ? null : Path.of(inbox);
+        if (recoveryInbox != null && !recoveryInbox.isAbsolute()) {
+            throw new IllegalArgumentException("Recovery inbox must be an absolute path");
+        }
     }
 
     @GetMapping
@@ -56,6 +66,49 @@ public class BackupAdminController {
         UUID actor = actor(jwt);
         authorize(actor, input.otp());
         return ResponseEntity.accepted().body(new Job(backups.enqueue(actor, input.operation(), input.archive())));
+    }
+
+    @PostMapping("/restore/otp")
+    public ResponseEntity<Challenge> restoreOtp(@AuthenticationPrincipal Jwt jwt, Locale locale) {
+        requireRecoveryInbox();
+        UUID actor = actor(jwt);
+        UUID challenge = auth.requestRestoreAdminCode(actor, locale);
+        backups.audit(actor, "RESTORE_OTP_REQUEST", null);
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(new Challenge(challenge));
+    }
+
+    @PostMapping("/restore")
+    public ResponseEntity<Job> restore(@AuthenticationPrincipal Jwt jwt,
+                                       @Valid @RequestBody RestoreInput input) throws IOException {
+        requireRecoveryInbox();
+        if (!input.confirmed()) throw new AuthException(HttpStatus.BAD_REQUEST, "backup.restore.confirm");
+        UUID actor = actor(jwt);
+        auth.authorizeRestore(actor, input.otp().challengeId(), input.otp().code(), input.password());
+        var archive = backups.archive(input.archive());
+        String digest = backups.verifiedArchiveDigest(archive);
+        if (digest == null) throw new AuthException(HttpStatus.CONFLICT, "backup.archive.unverified");
+        UUID id = UUID.randomUUID();
+        Path staged = Files.createTempFile(recoveryInbox, ".request-", ".tmp",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-r-----")));
+        try {
+            Files.writeString(staged, id.toString().replace("-", "") + "\n" + archive.getFileName()
+                    + "\n" + digest + "\n" + actor + "\n");
+            try (var channel = java.nio.channels.FileChannel.open(staged, java.nio.file.StandardOpenOption.WRITE)) {
+                channel.force(true);
+            }
+            Files.createLink(recoveryInbox.resolve("pending"), staged);
+        } catch (FileAlreadyExistsException conflict) {
+            throw new AuthException(HttpStatus.CONFLICT, "backup.restore.busy");
+        } finally {
+            Files.deleteIfExists(staged);
+        }
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(new Job(id));
+    }
+
+    private void requireRecoveryInbox() {
+        if (recoveryInbox == null || !Files.isDirectory(recoveryInbox, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new AuthException(HttpStatus.SERVICE_UNAVAILABLE, "backup.restore.unavailable");
+        }
     }
 
     @PostMapping("/settings")
@@ -97,6 +150,9 @@ public class BackupAdminController {
     public record JobInput(@NotNull BackupAdminService.Operation operation, String archive, @NotNull @Valid Otp otp) {}
     public record SettingsInput(boolean enabled, @NotNull LocalTime time, int retentionDays, @NotNull @Valid Otp otp) {}
     public record DownloadInput(@NotNull String archive, @NotNull @Valid Otp otp) {}
+    public record RestoreInput(@NotNull String archive, @jakarta.validation.constraints.NotBlank
+                               @jakarta.validation.constraints.Size(max = 128) String password,
+                               boolean confirmed, @NotNull @Valid Otp otp) {}
     public record Dashboard(boolean configured, BackupAdminService.Settings settings, Instant nextBackup,
                             Instant lastBackup, int archiveCount, long totalBytes, Long freeBytes,
                             boolean ledgerConfigured, String checkpointStatus, String offsiteStatus, List<BackupAdminService.Archive> archives,

@@ -1,0 +1,23 @@
+[Unit]
+Description=Oson Market isolated recovery candidate (%i)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=oson-recovery
+Group=oson-recovery
+UMask=0077
+StateDirectory=osonmarket-recovery
+StateDirectoryMode=0700
+EnvironmentFile=/etc/osonmarket/recovery.env
+EnvironmentFile=/etc/osonmarket/recovery-jobs/%i.env
+Environment=OSON_RECOVERY_STATE_DIR=/var/lib/osonmarket-recovery
+LoadCredential=postgres-pass:/etc/osonmarket/secrets/recovery.pgpass
+LoadCredential=backup-passphrase:/etc/osonmarket/secrets/recovery-passphrase
+ExecStart=/usr/bin/env PGPASSFILE=%d/postgres-pass OSON_BACKUP_PASSPHRASE=%d/backup-passphrase /bin/bash /opt/osonmarket/backup/recovery-candidate.sh %i ${OSON_RECOVERY_ARCHIVE}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/osonmarket-recovery-backups
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=infinity

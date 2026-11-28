@@ -10,11 +10,12 @@ root=$(cd -- "$OSON_BACKUP_DIR" && pwd -P)
 case "$root/" in /var/www/*|/srv/www/*|/usr/share/nginx/html/*) exit 1;; esac
 case "$(uname -s)" in Linux*) [[ "$(stat -c %u:%a "$root")" == "$(id -u):700" ]];; esac
 lock="$root/.backup-lock"
-mkdir -- "$lock"
+exec {backup_lock_fd}>"$lock.flock"
+flock -n "$backup_lock_fd"
+[[ ! -e $lock ]] # Preserve compatibility with a running legacy invocation.
 tmp=''
 cleanup() {
   if [[ -n $tmp ]]; then rm -f -- "$tmp/archive.gpg"; rmdir -- "$tmp"; fi
-  rmdir -- "$lock"
 }
 trap cleanup EXIT
 tmp=$(mktemp -d "$root/.backup.XXXXXXXX")

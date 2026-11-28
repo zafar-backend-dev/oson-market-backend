@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="uz">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oson Market</title>
+<style>
+body{margin:0;background:#f8fafc;color:#1e293b;font:1rem system-ui,sans-serif}
+main{max-width:38rem;margin:4rem auto;padding:1.5rem;background:white;border:1px solid #cbd5e1;border-radius:1rem}
+</style>
+<main><h1 id="title"></h1><p role="status" id="status"></p></main>
+<script>
+const params = new URLSearchParams(location.hash.slice(1));
+const job = params.get('job') || '';
+const ru = params.get('lang') === 'ru';
+const t = (uz, russian) => ru ? russian : uz;
+document.documentElement.lang = ru ? 'ru' : 'uz';
+document.querySelector('#title').textContent = t('Tiklash holati', 'Ход восстановления');
+const output = document.querySelector('#status');
+const labels = new Map([
+  ['ACCEPTED', t('So‘rov qabul qilindi.', 'Запрос принят.')],
+  ['MAINTENANCE', t('Do‘kon texnik xizmatga o‘tkazildi.', 'Магазин переведён в режим обслуживания.')],
+  ['CHECKING_LEDGER', t('O‘chirilgan hisoblar himoyasi tekshirilmoqda.', 'Проверяется защита удалённых аккаунтов.')],
+  ['LEDGER_CHECK_FAILED', t('O‘chirilgan hisoblar himoyasi tasdiqlanmadi. Tiklash to‘xtatildi.', 'Защиту удалённых аккаунтов подтвердить не удалось. Восстановление остановлено.')],
+  ['COMPARING_DATA', t('Joriy va tiklangan baza ma’lumotlari solishtirilmoqda.', 'Сравниваются данные текущей и восстановленной баз.')],
+  ['RECONCILIATION_REQUIRED', t('Bazalardagi ma’lumotlar farq qiladi. Farqlar tekshirilguncha do‘kon tiklangan bazaga o‘tmaydi.', 'Данные в базах различаются. Переключение отложено до проверки расхождений.')],
+  ['DATA_MATCHED', t('Ma’lumotlar solishtirildi. Qolgan tekshiruvlar kutilmoqda.', 'Данные совпадают. Ожидаются остальные проверки.')],
+  ['CREATING_SAFETY_BACKUP', t('Joriy bazaning ehtiyot nusxasi olinmoqda.', 'Создаётся резервная копия текущей базы.')],
+  ['RESTORING_CANDIDATE', t('Nusxa alohida bazaga tiklanmoqda.', 'Копия восстанавливается в отдельную базу.')],
+  ['CANDIDATE_RESTORED', t('Nusxa alohida bazaga tiklandi. Sayt hali bu bazaga o‘tmadi.', 'Копия восстановлена в отдельную базу. Сайт ещё не переключён на неё.')],
+  ['FAILED', t('Tiklashda xato yuz berdi. Administratorga murojaat qiling.', 'Произошла ошибка. Обратитесь к администратору.')],
+  ['INTERRUPTED', t('Tiklash uzildi. Jarayonni administrator tekshirishi kerak.', 'Восстановление прервано. Требуется проверка администратора.')]
+]);
+async function refresh() {
+  try {
+    const response = await fetch('status/' + job, {cache: 'no-store'});
+    if (response.status === 404) {
+      output.textContent = t('Holat hali mavjud emas. So‘rov navbatda bo‘lishi mumkin.', 'Статус ещё недоступен. Запрос может находиться в очереди.');
+    } else {
+      if (!response.ok) throw new Error();
+      output.textContent = labels.get((await response.text()).trim()) || t('Holat noma’lum.', 'Статус неизвестен.');
+    }
+  } catch {
+    output.textContent = t('Holatni yuklab bo‘lmadi.', 'Не удалось получить статус.');
+  }
+  setTimeout(refresh, 3000);
+}
+if (/^[a-f0-9]{32}$/.test(job)) refresh();
+else output.textContent = t('Tiklash identifikatori noto‘g‘ri.', 'Неверный идентификатор восстановления.');
+</script>
+</html>

@@ -1,0 +1,21 @@
+[Unit]
+Description=Process an Oson Market recovery request
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=oson-recovery
+Group=oson-recovery
+UMask=0077
+StateDirectory=osonmarket-recovery
+StateDirectoryMode=0750
+EnvironmentFile=/etc/osonmarket/recovery.env
+LoadCredential=postgres-pass:/etc/osonmarket/secrets/recovery.pgpass
+LoadCredential=backup-passphrase:/etc/osonmarket/secrets/recovery-passphrase
+ExecStart=/usr/bin/env OSON_RECOVERY_INBOX=/var/lib/osonmarket-recovery-inbox OSON_RECOVERY_STATE_DIR=/var/lib/osonmarket-recovery PGPASSFILE=%d/postgres-pass OSON_BACKUP_PASSPHRASE=%d/backup-passphrase /bin/bash /opt/osonmarket/backup/recovery-dispatch.sh
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/osonmarket-recovery-inbox /var/lib/osonmarket-recovery-backups
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=infinity

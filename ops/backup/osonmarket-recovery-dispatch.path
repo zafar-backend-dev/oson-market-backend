@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch Oson Market recovery requests
+
+[Path]
+PathExists=/var/lib/osonmarket-recovery-inbox/pending
+
+[Install]
+WantedBy=multi-user.target
