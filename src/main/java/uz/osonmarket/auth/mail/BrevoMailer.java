@@ -81,26 +81,37 @@ public class BrevoMailer {
                 : "Agar so‘rovni siz yubormagan bo‘lsangiz, havolani ochmang va xatni e’tiborsiz qoldiring.";
         String website = "https://osonmarket24.uz";
         String link = deletionSite + "/delete-account#token=" + token;
+        String unopened = ru ? "Открытие ссылки не удаляет аккаунт. Вам нужно подтвердить решение на сайте."
+                : "Havolani ochish hisobni o‘chirmaydi. Qaroringizni saytda tasdiqlaysiz.";
+        String help = ru ? "Помощь" : "Yordam";
         String html = """
                 <!doctype html><html lang="%s"><head><meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1"></head>
-                <body style="margin:0;background:#f1f5f3;color:#142922;font:16px Arial,sans-serif">
-                <table role="presentation" width="100%%" cellpadding="0" cellspacing="0">
-                <tr><td align="center" style="padding:24px 12px">
+                <meta name="viewport" content="width=device-width, initial-scale=1"><title>%s</title></head>
+                <body style="margin:0;background:#f3edf9;color:#16291f;font:16px Arial,sans-serif">
+                <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background:#f3edf9">
+                <tr><td align="center" style="padding:28px 12px">
                 <table role="presentation" width="100%%" cellpadding="0" cellspacing="0"
-                  style="max-width:520px;background:white;border:1px solid #dce8e0;border-radius:16px">
-                <tr><td style="background:#eaf7ef;padding:24px;text-align:center;border-radius:16px 16px 0 0">
-                <img src="https://api.osonmarket24.uz/api/site/logo" alt="Oson Market" width="150" style="height:auto">
-                </td></tr><tr><td style="padding:24px;line-height:1.55">
-                <h1 style="margin:0 0 16px;color:#145632;font-size:24px">%s</h1>
-                <p>%s</p><p>%s</p>
-                <p style="margin:24px 0"><a href="%s" style="display:inline-block;background:#166534;color:white;
-                  border-radius:8px;padding:13px 18px;font-weight:bold;text-decoration:none">%s</a></p>
-                <p>%s</p><p style="color:#475569">%s</p>
-                <p><a href="%s" style="color:#166534">osonmarket24.uz</a></p>
+                  style="max-width:540px;background:#fff;border:1px solid #dce9df;border-radius:20px">
+                <tr><td align="center" style="background:#eee5f8;padding:26px;border-radius:20px 20px 0 0">
+                <img src="https://api.osonmarket24.uz/api/site/logo" alt="Oson Market" width="150"
+                  style="display:block;max-width:100%%;height:auto;margin:auto">
+                </td></tr><tr><td style="padding:28px 24px;line-height:1.55">
+                <h1 style="margin:0 0 14px;color:#123b28;font-size:26px;line-height:1.2">%s</h1>
+                <p style="margin:0 0 10px;font-weight:bold">%s</p><p style="margin:0 0 10px">%s</p>
+                <p style="margin:0;color:#41584a">%s</p>
+                <table role="presentation" cellpadding="0" cellspacing="0" style="margin:22px 0">
+                <tr><td bgcolor="#5d228e" style="border-radius:10px">
+                <a href="%s" style="display:inline-block;color:#fff;border-radius:10px;padding:13px 18px;
+                  font-weight:bold;text-decoration:none">%s</a></td></tr></table>
+                <p style="margin:0 0 12px;padding:11px 14px;background:#f0e7fa;border-radius:9px;color:#52237a">%s</p>
+                <p style="margin:0;color:#475f50;font-size:14px">%s</p>
+                </td></tr><tr><td align="center" style="padding:16px;border-top:1px solid #e3ece5;font-size:13px">
+                <a href="%s" style="color:#5d228e">osonmarket24.uz</a>
+                <span style="padding:0 9px;color:#52675b">·</span>
+                <a href="mailto:ziyatovzafar98@gmail.com" style="color:#5d228e">%s</a>
                 </td></tr></table></td></tr></table></body></html>
-                """.formatted(ru ? "ru" : "uz", subject, org.springframework.web.util.HtmlUtils.htmlEscape(greeting),
-                intro, link, action, expiry, safety, website);
+                """.formatted(ru ? "ru" : "uz", subject, subject, org.springframework.web.util.HtmlUtils.htmlEscape(greeting),
+                intro, unopened, link, action, expiry, safety, website, help);
         client.post().uri("/smtp/email").body(Map.of(
                 "sender", Map.of("email", sender, "name", "Oson Market"),
                 "to", List.of(Map.of("email", email)),
