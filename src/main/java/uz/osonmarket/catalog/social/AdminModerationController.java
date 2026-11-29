@@ -115,7 +115,10 @@ public class AdminModerationController {
         var params = Map.of("id", commentId);
         var comments = db.query("""
                 WITH removed AS (
-                    UPDATE product_comments SET deleted_at=now(), body=''
+                    UPDATE product_comments SET deleted_at=now(), body=CASE
+                        WHEN EXISTS (SELECT 1 FROM product_comment_reports WHERE comment_id=:id)
+                          OR EXISTS (SELECT 1 FROM product_user_reports WHERE source_comment_id=:id)
+                        THEN body ELSE '' END
                     WHERE id=:id AND deleted_at IS NULL AND author_id IS NOT NULL
                     RETURNING author_id, product_id
                 )

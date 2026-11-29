@@ -57,21 +57,13 @@ public class ProductSocialService {
     @Transactional(readOnly = true)
     public PagedModel<CommentView> list(UUID productId, UUID parentId, UUID viewer, Pageable pageable) {
         requireProduct(productId, LockModeType.NONE);
-        var page = PageRequest.of(pageable.getPageNumber(), Math.min(pageable.getPageSize(), 50),
-                Sort.by("createdAt", "id"));
-        if (parentId == null) {
-            var roots = viewer == null ? comments.findByProductIdAndParentIsNull(productId, page)
-                    : comments.visibleRoots(productId, viewer, page);
-            return new PagedModel<>(roots.map(comment -> view(comment, viewer)));
+        var page = PageRequest.of(pageable.getPageNumber(), Math.min(pageable.getPageSize(), 50));
+        if (parentId != null) {
+            var parent = em.find(ProductComment.class, parentId);
+            if (parent == null || !productId.equals(parent.product.getId())) throw commentMissing();
         }
-        var parent = em.find(ProductComment.class, parentId);
-        if (parent == null || !productId.equals(parent.product.getId())) throw commentMissing();
-        if (viewer != null && parent.author != null && Boolean.TRUE.equals(db.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM personal_user_blocks WHERE blocker_id = ? AND blocked_id = ?)
-                """, Boolean.class, viewer, parent.author.getId()))) throw commentMissing();
-        var replies = viewer == null ? comments.findByProductIdAndParentId(productId, parentId, page)
-                : comments.visibleReplies(productId, parentId, viewer, page);
-        return new PagedModel<>(replies.map(comment -> view(comment, viewer)));
+        return new PagedModel<>(comments.visibleThread(productId, parentId, viewer, page)
+                .map(comment -> view(comment, viewer)));
     }
 
     @Transactional
@@ -117,7 +109,11 @@ public class ProductSocialService {
         requireAuthor(comment, actor);
         if (comment.deletedAt == null) {
             comment.deletedAt = Instant.now();
-            comment.body = "";
+            boolean reported = Boolean.TRUE.equals(db.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM product_comment_reports WHERE comment_id = ?)
+                        OR EXISTS (SELECT 1 FROM product_user_reports WHERE source_comment_id = ?)
+                    """, Boolean.class, commentId, commentId));
+            if (!reported) comment.body = "";
             commentLikes.deleteByCommentId(commentId);
         }
     }
@@ -231,9 +227,24 @@ public class ProductSocialService {
     @Transactional(readOnly = true)
     public java.util.List<BlockedUser> blockedUsers(UUID viewer) {
         return db.query("""
-                SELECT u.id, u.username FROM personal_user_blocks b JOIN users u ON u.id = b.blocked_id
-                WHERE b.blocker_id = ? ORDER BY u.username, u.id
-                """, (row, index) -> new BlockedUser(row.getObject("id", UUID.class), row.getString("username")), viewer);
+                SELECT u.id, u.username, p.first_name, p.last_name, p.avatar_media_id, b.created_at
+                FROM personal_user_blocks b JOIN users u ON u.id = b.blocked_id
+                LEFT JOIN user_profiles p ON p.user_id = u.id
+                WHERE b.blocker_id = ? ORDER BY b.created_at DESC NULLS LAST, u.id
+                """, (row, index) -> {
+            String firstName = safePublicName(row.getString("first_name"));
+            String lastName = safePublicName(row.getString("last_name"));
+            String username = safePublicName(row.getString("username"));
+            var blockedAt = row.getTimestamp("created_at");
+            return new BlockedUser(row.getObject("id", UUID.class), username, firstName, lastName,
+                    row.getObject("avatar_media_id") != null, blockedAt == null ? null : blockedAt.toInstant());
+        }, viewer);
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] blockedAvatar(UUID viewer, UUID author) {
+        if (!comments.isHiddenAuthor(viewer, author)) throw commentMissing();
+        return profiles.avatar(author);
     }
 
     @Transactional
@@ -254,7 +265,8 @@ public class ProductSocialService {
                 """, Boolean.class, viewer, author, author, viewer));
     }
 
-    public record BlockedUser(UUID id, String username) {}
+    public record BlockedUser(UUID id, String username, String firstName, String lastName,
+                              boolean hasAvatar, Instant blockedAt) {}
 
     private static AuthException duplicateReport(boolean authorReport) {
         return new AuthException(HttpStatus.CONFLICT,
@@ -265,7 +277,7 @@ public class ProductSocialService {
     public byte[] commentAvatar(UUID productId, UUID commentId) {
         requireProduct(productId, LockModeType.NONE);
         var comment = em.find(ProductComment.class, commentId);
-        if (comment == null || comment.deletedAt != null || !productId.equals(comment.product.getId())) {
+        if (comment == null || comment.deletedAt != null || comment.author == null || !productId.equals(comment.product.getId())) {
             throw commentMissing();
         }
         return profiles.avatar(comment.author.getId());
@@ -293,25 +305,48 @@ public class ProductSocialService {
         if (comment.author == null || !actor.equals(comment.author.getId())) throw new AuthException(HttpStatus.FORBIDDEN, "auth.forbidden");
     }
 
+    private static String publicName(UserProfile profile, User author) {
+        if (profile != null) {
+            String first = safePublicName(profile.getFirstName());
+            String last = safePublicName(profile.getLastName());
+            String name = ((first == null ? "" : first) + " " + (last == null ? "" : last)).strip();
+            if (!name.isEmpty()) return name;
+        }
+        return author == null ? null : safePublicName(author.getUsername());
+    }
+
+    private static String safePublicName(String value) {
+        if (value == null) return null;
+        String name = value.strip();
+        if (name.isEmpty() || name.toLowerCase(java.util.Locale.ROOT).contains("google_")
+                || name.contains("@") || name.matches("(?i).*[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}.*")) {
+            return null;
+        }
+        return name;
+    }
+
     private CommentView view(ProductComment comment, UUID viewer) {
-        boolean deleted = comment.deletedAt != null;
+        boolean deleted = comment.deletedAt != null || comment.author == null
+                || (viewer != null && comments.isHiddenAuthor(viewer, comment.author.getId()));
         UUID parentId = comment.parent == null ? null : (UUID) em.getEntityManagerFactory()
                 .getPersistenceUnitUtil().getIdentifier(comment.parent);
         var authorProfile = deleted ? null : em.find(UserProfile.class, comment.author.getId());
         String avatarUrl = authorProfile == null || authorProfile.getAvatarMedia() == null ? null
                 : "/api/catalog/products/" + comment.product.getId() + "/comments/" + comment.id
                 + "/avatar?v=" + authorProfile.getAvatarMedia().getId();
-        return new CommentView(comment.id, parentId, deleted ? null : comment.author.getUsername(), avatarUrl,
+        return new CommentView(comment.id, parentId, deleted ? null : publicName(authorProfile, comment.author), avatarUrl,
+                deleted ? null : safePublicName(comment.author.getUsername()),
                 deleted ? null : comment.body, comment.createdAt, comment.editedAt,
                 deleted, deleted ? 0 : commentLikes.countByCommentId(comment.id),
                 !deleted && viewer != null && commentLikes.findByCommentIdAndUserId(comment.id, viewer).isPresent(),
-                (viewer == null ? comments.countByParentId(comment.id) : comments.visibleReplyCount(comment.id, viewer)), !deleted && viewer != null && viewer.equals(comment.author.getId()),
+                comments.threadReplyCount(comment.product.getId(), comment.id, viewer), !deleted && viewer != null && viewer.equals(comment.author.getId()),
                 !deleted && replyRestricted(viewer, comment.author.getId()));
     }
 
     public record Summary(long likeCount, boolean likedByMe, long commentCount) {}
     public record LikeView(long likeCount, boolean likedByMe) {}
-    public record CommentView(UUID id, UUID parentId, String authorUsername, String authorAvatarUrl, String body, Instant createdAt,
+    public record CommentView(UUID id, UUID parentId, String authorUsername, String authorAvatarUrl,
+                              String authorPublicUsername, String body, Instant createdAt,
                               Instant editedAt, boolean deleted, long likeCount, boolean likedByMe,
                               long replyCount, boolean ownedByMe, boolean replyRestricted) {}
 }
