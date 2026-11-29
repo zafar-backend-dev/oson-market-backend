@@ -28,7 +28,7 @@ public class AccountDeletionController {
     }
 
     @PostMapping("/verify")
-    public ResponseEntity<PublicAccountDeletionController.Receipt> verify(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ProfileRequests.VerifyEmail input) {
+    public ResponseEntity<PublicAccountDeletionController.Receipt> verify(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ProfileRequests.VerifyAccountDeletion input) {
         UUID receipt = auth.verifyAccountDeletion(UUID.fromString(jwt.getSubject()), input.challengeId(), input.code());
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(new PublicAccountDeletionController.Receipt(receipt));
     }

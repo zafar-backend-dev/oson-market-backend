@@ -1,5 +1,6 @@
 package uz.osonmarket.profile;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.constraints.*;
 import java.util.UUID;
 
@@ -18,4 +19,13 @@ public final class ProfileRequests {
                         @NotBlank @Size(max = 72) String currentPassword) {}
     public record VerifyEmail(@NotNull UUID challengeId,
                               @NotNull @Pattern(regexp = "[0-9]{6}") String code) {}
+
+    public record VerifyAccountDeletion(@NotNull UUID challengeId,
+                                        @NotNull @Pattern(regexp = "[0-9]{6}") String code,
+                                        JsonNode confirmed) {
+        @AssertTrue
+        public boolean isExplicitlyConfirmed() {
+            return confirmed != null && confirmed.isBoolean() && confirmed.booleanValue();
+        }
+    }
 }
