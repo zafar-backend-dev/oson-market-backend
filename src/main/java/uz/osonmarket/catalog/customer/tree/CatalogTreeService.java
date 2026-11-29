@@ -60,14 +60,19 @@ public class CatalogTreeService {
         return new CatalogTree(roots, uncategorized);
     }
 
-    public byte[] productImage(UUID productId, UUID imageId) {
+    public UUID productImageMediaId(UUID productId, UUID imageId) {
         var image = em.find(ProductTypeImage.class, imageId);
         var variant = image == null ? null : image.getProductType();
         var product = variant == null ? null : variant.getProduct();
         if (product == null || !productId.equals(product.getId()) || !visible(product) || !visible(variant)) {
             throw notFound();
         }
-        return media.readMedia(image.getMedia());
+        if (!media.isStored(image.getMedia())) throw notFound();
+        return image.getMedia().getId();
+    }
+
+    public byte[] productImageContent(UUID mediaId) {
+        return media.readMedia(em.find(uz.osonmarket.domain.media.MediaFile.class, mediaId));
     }
 
     public byte[] brandLogo(UUID id) {
