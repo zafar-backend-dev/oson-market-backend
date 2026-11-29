@@ -60,7 +60,36 @@ CREATE INDEX IF NOT EXISTS catalog_search_terms_trgm ON catalog_search_terms USI
 
 -- The catalog schema has no tags or free-form variant-description entity. Optional
 -- variant title/description columns are read defensively for older schemas.
--- Only attributes marked filterable are exposed through search.
+-- The production schema has no structured attribute tables. Keep that
+-- source optional without creating catalog tables the application does not use.
+DO $migration$
+BEGIN
+  IF to_regclass('product_attributes') IS NOT NULL
+    AND to_regclass('product_variant_options') IS NOT NULL
+    AND to_regclass('attributes') IS NOT NULL
+    AND to_regclass('attribute_translations') IS NOT NULL
+    AND to_regclass('attribute_options') IS NOT NULL
+    AND to_regclass('attribute_option_translations') IS NOT NULL THEN
+    CREATE OR REPLACE VIEW catalog_search_public_attributes AS
+      WITH specs AS (
+        SELECT pa.product_id,pa.attribute_id,pa.option_id,
+          concat_ws(' ',pa.value_text,pa.value_number,pa.value_boolean,pa.value_date) AS value
+        FROM product_attributes pa
+        UNION ALL
+        SELECT v.product_id,vo.attribute_id,vo.option_id,NULL
+        FROM product_variants v JOIN product_variant_options vo ON vo.variant_id=v.id
+        WHERE v.status IS NULL OR v.status IN ('ACTIVE','PUBLISHED')
+      )
+      SELECT s.product_id,concat_ws(' ',a.code,a.unit_code,at.name,o.code,ot.label,s.value) AS body
+      FROM specs s JOIN attributes a ON a.id=s.attribute_id AND a.is_filterable IS TRUE
+      LEFT JOIN attribute_translations at ON at.attribute_id=a.id AND at.language_code IN ('uz','ru')
+      LEFT JOIN attribute_options o ON o.id=s.option_id AND o.attribute_id=a.id
+      LEFT JOIN attribute_option_translations ot ON ot.option_id=o.id AND ot.language_code IN ('uz','ru');
+  ELSE
+    CREATE OR REPLACE VIEW catalog_search_public_attributes AS
+      SELECT NULL::uuid AS product_id, NULL::text AS body WHERE false;
+  END IF;
+END $migration$;
 CREATE OR REPLACE FUNCTION catalog_search_refresh(target uuid DEFAULT NULL) RETURNS void
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -98,12 +127,6 @@ BEGIN
   ), variants AS (
     SELECT v.* FROM scope p JOIN product_variants v ON v.product_id=p.product_id
     WHERE v.status IS NULL OR v.status IN ('ACTIVE','PUBLISHED')
-  ), specs AS (
-    SELECT pa.product_id,pa.attribute_id,pa.option_id,
-       concat_ws(' ',pa.value_text,pa.value_number,pa.value_boolean,pa.value_date) AS value
-    FROM scope p JOIN product_attributes pa ON pa.product_id=p.product_id
-    UNION ALL
-    SELECT v.product_id,vo.attribute_id,vo.option_id,NULL FROM variants v JOIN product_variant_options vo ON vo.variant_id=v.id
   ), sources AS (
     SELECT p.product_id,p.slug AS body,85 AS weight FROM scope p
     UNION ALL SELECT p.product_id,concat_ws(' ',p.product_kind,p.warranty_months),30 FROM scope p
@@ -117,11 +140,8 @@ BEGIN
     UNION ALL SELECT v.product_id,replace(catalog_search_normalize(v.sku),' ',''),145 FROM variants v
     UNION ALL SELECT v.product_id,concat_ws(' ',to_jsonb(v)->>'title_uz',to_jsonb(v)->>'title_ru',
       to_jsonb(v)->>'description_uz',to_jsonb(v)->>'description_ru',v.weight_grams,v.length_mm,v.width_mm,v.height_mm),82 FROM variants v
-    UNION ALL SELECT s.product_id,concat_ws(' ',a.code,a.unit_code,at.name,o.code,ot.label,s.value),74
-      FROM specs s JOIN attributes a ON a.id=s.attribute_id AND a.is_filterable IS TRUE
-      LEFT JOIN attribute_translations at ON at.attribute_id=a.id AND at.language_code IN ('uz','ru')
-      LEFT JOIN attribute_options o ON o.id=s.option_id AND o.attribute_id=a.id
-      LEFT JOIN attribute_option_translations ot ON ot.option_id=o.id AND ot.language_code IN ('uz','ru')
+    UNION ALL SELECT s.product_id,a.body,74 FROM scope s
+      JOIN catalog_search_public_attributes a ON a.product_id=s.product_id
   ), words AS (
     SELECT product_id, word, weight
     FROM sources CROSS JOIN LATERAL regexp_split_to_table(catalog_search_normalize(left(body, 24000)), ' ') word
@@ -178,6 +198,7 @@ DECLARE relation text;
 BEGIN
   FOREACH relation IN ARRAY ARRAY['products','product_translations','product_categories','product_variants','product_attributes','product_variant_options',
     'brands','categories','category_translations','attributes','attribute_translations','attribute_options','attribute_option_translations','catalog_search_aliases'] LOOP
+    IF to_regclass(relation) IS NULL THEN CONTINUE; END IF;
     EXECUTE format('DROP TRIGGER IF EXISTS catalog_search_lock ON %I',relation);
     EXECUTE format('CREATE TRIGGER catalog_search_lock BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION catalog_search_write_lock()',relation);
     EXECUTE format('DROP TRIGGER IF EXISTS catalog_search_update ON %I',relation);
