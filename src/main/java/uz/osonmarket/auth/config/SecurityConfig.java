@@ -152,7 +152,7 @@ public class SecurityConfig {
                                 "/api/auth/google/exchange", "/api/auth/google/mobile/exchange", "/api/auth/refresh", "/api/auth/logout").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/site/account-deletion/request", "/api/site/account-deletion/verify", "/api/site/account-deletion/request-link", "/api/site/account-deletion/inspect", "/api/site/account-deletion/confirm", "/api/site/account-deletion/status").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/categories", "/api/categories/*", "/api/categories/*/image").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/catalog/tree", "/api/catalog/products/*/images/*",
+                        .requestMatchers(HttpMethod.GET, "/api/catalog/tree", "/api/catalog/search", "/api/catalog/new-product-badge", "/api/catalog/products/*/images/*",
                                 "/api/catalog/brands/*/logo").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/catalog/products/*/social", "/api/catalog/products/*/comments",
