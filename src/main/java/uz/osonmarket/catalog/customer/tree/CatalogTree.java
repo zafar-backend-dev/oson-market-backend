@@ -1,5 +1,6 @@
 package uz.osonmarket.catalog.customer.tree;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import uz.osonmarket.catalog.price.CatalogPrices.Price;
@@ -11,7 +12,7 @@ public record CatalogTree(List<Node> categories, List<ProductItem> uncategorized
 
     public record ProductItem(UUID id, String slug, String title, String shortDescription, String description,
                               String seoTitle, String seoDescription, String language, BrandItem brand,
-                              String productKind, Integer warrantyMonths, List<Variant> variants) {}
+                              String productKind, Integer warrantyMonths, List<Variant> variants, Instant createdAt) {}
 
     public record BrandItem(UUID id, String name, String slug, String logoUrl) {}
 

@@ -40,6 +40,31 @@ public class SiteLogoController {
         return logos.replace(images.readAvatar(file));
     }
 
+    @GetMapping("/api/site/branding")
+    public ResponseEntity<BrandingView> branding() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(logos.versions());
+    }
+
+    @GetMapping(value = "/api/site/brand-banner", produces = MediaType.IMAGE_PNG_VALUE)
+    public ResponseEntity<byte[]> banner() {
+        var image = logos.read(2);
+        if (image == null) return ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build();
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).cacheControl(CacheControl.noStore()).body(image);
+    }
+
+    @PutMapping(value = "/api/admin/site/brand-banner", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public LogoView updateBanner(@RequestPart("file") MultipartFile file) {
+        return logos.replaceBanner(images.read(file));
+    }
+
+    @DeleteMapping("/api/admin/site/brand-banner")
+    public ResponseEntity<Void> removeBanner() {
+        logos.removeBanner();
+        return ResponseEntity.noContent().build();
+    }
+
+    public record BrandingView(Instant logoVersion, Instant bannerVersion) {}
+
     @Bean
     ApplicationRunner seedSiteLogo() {
         return args -> logos.seed();
@@ -63,7 +88,12 @@ class SiteLogoService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public byte[] read() {
-        var logo = em.find(SiteLogo.class, 1);
+        return read(1);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public byte[] read(int id) {
+        var logo = em.find(SiteLogo.class, id);
         return logo == null ? null : images.readMedia(logo.media);
     }
 
@@ -76,7 +106,7 @@ class SiteLogoService {
             try (var metadata = new java.io.ByteArrayInputStream(bytes)) {
                 var image = javax.imageio.ImageIO.read(metadata);
                 if (image == null) throw new IOException("Invalid bundled site logo");
-                store(null, new Image(bytes, image.getWidth(), image.getHeight()));
+                store(null, new Image(bytes, image.getWidth(), image.getHeight()), 1, NAMESPACE, "/api/site/logo");
             }
         }
     }
@@ -84,18 +114,43 @@ class SiteLogoService {
     @Transactional
     public SiteLogoController.LogoView replace(Image image) {
         locks.lock(NAMESPACE);
-        return store(em.find(SiteLogo.class, 1), image);
+        return store(em.find(SiteLogo.class, 1), image, 1, NAMESPACE, "/api/site/logo");
     }
 
-    private SiteLogoController.LogoView store(SiteLogo current, Image image) {
+    @Transactional(readOnly = true)
+    public SiteLogoController.BrandingView versions() {
+        var logo = em.find(SiteLogo.class, 1);
+        var banner = em.find(SiteLogo.class, 2);
+        return new SiteLogoController.BrandingView(logo == null ? null : logo.updatedAt,
+                banner == null ? null : banner.updatedAt);
+    }
+
+    @Transactional
+    public SiteLogoController.LogoView replaceBanner(Image image) {
+        locks.lock("site-banner");
+        return store(em.find(SiteLogo.class, 2), image, 2, "site-banner", "/api/site/brand-banner");
+    }
+
+    @Transactional
+    public void removeBanner() {
+        locks.lock("site-banner");
+        var banner = em.find(SiteLogo.class, 2);
+        if (banner == null) return;
+        em.remove(banner);
+        em.flush();
+        images.deleteOwned(banner.media, "site-banner");
+    }
+
+    private SiteLogoController.LogoView store(SiteLogo current, Image image, int id, String namespace, String url) {
         var logo = current == null ? new SiteLogo() : current;
+        logo.id = id;
         var previous = logo.media;
-        logo.media = images.store(image, NAMESPACE);
+        logo.media = images.store(image, namespace);
         logo.updatedAt = Instant.now();
         if (current == null) em.persist(logo);
         em.flush();
-        images.deleteOwned(previous, NAMESPACE);
-        return new SiteLogoController.LogoView("/api/site/logo", logo.updatedAt);
+        images.deleteOwned(previous, namespace);
+        return new SiteLogoController.LogoView(url, logo.updatedAt);
     }
 }
 

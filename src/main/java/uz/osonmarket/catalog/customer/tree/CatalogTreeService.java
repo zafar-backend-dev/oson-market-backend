@@ -107,7 +107,7 @@ public class CatalogTreeService {
                 t == null ? null : t.getShortDescription(), t == null ? null : t.getDescription(),
                 t == null ? null : t.getSeoTitle(), t == null ? null : t.getSeoDescription(),
                 localized == null ? null : localized.language(), brandView,
-                product.getProductKind(), product.getWarrantyMonths(), variants);
+                product.getProductKind(), product.getWarrantyMonths(), variants, product.getCreatedAt());
     }
 
     private Map<UUID, List<CatalogTree.Variant>> variants(String language) {

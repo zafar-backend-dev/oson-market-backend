@@ -50,5 +50,35 @@ public class AdminAccountDeletionController {
                 java.util.Objects.requireNonNullElse(rs.getString(3), "PENDING")), page * 50);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(requests);
     }
+    @GetMapping("/report")
+    public ResponseEntity<Report> report(@RequestParam(defaultValue = "0") int page) {
+        if (page < 0 || page > Integer.MAX_VALUE / 50) {
+            return ResponseEntity.badRequest().build();
+        }
+        var totals = db.queryForObject("""
+                SELECT count(*),
+                       count(*) FILTER (WHERE COALESCE(status, 'PENDING') IN ('PENDING', 'PROCESSING')),
+                       count(*) FILTER (WHERE status = 'COMPLETED'),
+                       count(*) FILTER (WHERE status = 'FAILED')
+                FROM account_deletion_requests
+                """, (rs, row) -> new Totals(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)));
+        var entries = db.query("""
+                SELECT md5('account-deletion-report:' || COALESCE(receipt, account_id)::text),
+                       verified_at, completed_at, COALESCE(status, 'PENDING')
+                FROM account_deletion_requests
+                ORDER BY verified_at DESC, account_id LIMIT 50 OFFSET ?
+                """, (rs, row) -> {
+            var requested = rs.getObject(2, java.time.OffsetDateTime.class);
+            var completed = rs.getObject(3, java.time.OffsetDateTime.class);
+            return new ReportEntry(rs.getString(1), requested == null ? null : requested.toInstant(),
+                    completed == null ? null : completed.toInstant(), rs.getString(4));
+        }, page * 50);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Report(totals, entries));
+    }
+
+    public record Report(Totals totals, List<ReportEntry> entries) {}
+    public record Totals(long total, long inProgress, long completed, long failed) {}
+    public record ReportEntry(String reportId, Instant requestedAt, Instant completedAt, String status) {}
+
     public record View(UUID accountId, Instant verifiedAt, String status) {}
 }
