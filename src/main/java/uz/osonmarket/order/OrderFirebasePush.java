@@ -23,6 +23,7 @@ import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 import uz.osonmarket.chat.ChatPushEvent;
+import uz.osonmarket.chat.SystemMessages;
 
 @Component
 public class OrderFirebasePush {
@@ -63,6 +64,23 @@ public class OrderFirebasePush {
                 Map.of("type", "CHAT_MESSAGE", "messageId", id),
                 language -> "ru".equals(language) ? "Новое сообщение от администратора."
                         : "Admin sizga yangi xabar yubordi.");
+    }
+
+    @TransactionalEventListener
+    public void publish(SystemMessages.Changed event) {
+        if (account == null || event.pushRecipients().isEmpty()) return;
+        try {
+            executor.execute(() -> {
+                for (UUID owner : event.pushRecipients()) {
+                    deliver(owner, "oson_chat_messages", "system-messages",
+                            Map.of("type", "SYSTEM_MESSAGE"),
+                            language -> "ru".equals(language) ? "У вас новое системное сообщение."
+                                    : "Sizga yangi tizim xabari yuborildi.");
+                }
+            });
+        } catch (RuntimeException ex) {
+            LOG.warn("System message push could not be queued ({})", ex.getClass().getSimpleName());
+        }
     }
 
     private void enqueue(UUID owner, String channel, String tag, Map<String, String> data,

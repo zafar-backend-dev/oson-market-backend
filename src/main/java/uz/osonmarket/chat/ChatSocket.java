@@ -270,6 +270,19 @@ class ChatSocket {
         });
     }
 
+    @TransactionalEventListener
+    void publish(SystemMessages.Changed event) {
+        clients.forEach((session, client) -> {
+            if (client.actor() == null || client.actor().admin() || !client.expires().isAfter(Instant.now())
+                    || (event.owner() != null && !client.actor().id().equals(event.owner()))) return;
+            try {
+                if (!currentActor(client).admin()) send(session, Map.of("type", "SYSTEM_MESSAGES_CHANGED"));
+            } catch (RuntimeException error) {
+                close(session);
+            }
+        });
+    }
+
     @Scheduled(fixedDelay = 5000)
     void closeExpired() {
         var now = Instant.now();

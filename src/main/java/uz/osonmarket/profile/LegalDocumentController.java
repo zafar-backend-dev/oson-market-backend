@@ -25,8 +25,10 @@ public class LegalDocumentController {
     private final EntityManager em;
 
     private final AuthLocks locks;
+    private final LegalTermsAcceptance terms;
 
-    public LegalDocumentController(EntityManager em, AuthLocks locks) {
+    public LegalDocumentController(EntityManager em, AuthLocks locks, LegalTermsAcceptance terms) {
+        this.terms = terms;
         this.em = em;
         this.locks = locks;
     }
@@ -39,6 +41,15 @@ public class LegalDocumentController {
         return result.isEmpty() ? ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build()
                 : ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(PublicRevision.from(result.get(0)));
     }
+
+    @PostMapping("/api/profile/legal/terms/accept")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void acceptTerms(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody Acceptance input) {
+        terms.accept(UUID.fromString(jwt.getSubject()), input.revisionId());
+    }
+
+    public record Acceptance(@jakarta.validation.constraints.NotNull UUID revisionId,
+                             @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.AssertTrue Boolean accepted) {}
 
     @SecurityRequirement(name = "bearerAuth")
     @GetMapping("/api/admin/legal/{kind}")

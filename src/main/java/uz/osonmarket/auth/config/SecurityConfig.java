@@ -159,7 +159,9 @@ public class SecurityConfig {
                                 "/api/catalog/products/*/comments/*/replies", "/api/catalog/products/*/comments/*/avatar").permitAll()
                         .requestMatchers("/api/catalog/products/*/like", "/api/catalog/products/*/comments",
                                 "/api/catalog/products/*/comments/*", "/api/catalog/products/*/comments/*/replies",
-                                "/api/catalog/products/*/comments/*/like").authenticated()
+                                "/api/catalog/products/*/comments/*/like", "/api/catalog/products/*/comments/*/report",
+                                "/api/catalog/products/*/comments/*/report-author",
+                                "/api/catalog/products/*/comments/*/block-author").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/branches", "/api/branches/*/image").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/site/legal/*", "/api/site/logo", "/api/site/branding", "/api/site/brand-banner", "/api/site/about", "/api/site/android-release", "/api/site/advertisements", "/api/site/advertisements/*/media").permitAll()
                         .requestMatchers("/api/admin/**").access((authentication, context) -> {

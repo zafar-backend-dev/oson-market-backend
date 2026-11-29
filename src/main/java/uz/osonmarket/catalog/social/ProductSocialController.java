@@ -2,6 +2,7 @@ package uz.osonmarket.catalog.social;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.util.UUID;
 import org.springframework.data.domain.Pageable;
@@ -60,6 +61,27 @@ public class ProductSocialController {
         return social.create(productId, commentId, viewer(jwt), input.body());
     }
 
+    @PostMapping("/comments/{commentId}/report")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void report(@PathVariable UUID productId, @PathVariable UUID commentId,
+            @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ReportInput input) {
+        social.report(productId, commentId, viewer(jwt), input.reason(), input.details());
+    }
+
+    @PostMapping("/comments/{commentId}/report-author")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void reportAuthor(@PathVariable UUID productId, @PathVariable UUID commentId,
+            @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ReportInput input) {
+        social.reportAuthor(productId, commentId, viewer(jwt), input.reason(), input.details());
+    }
+
+    @PutMapping("/comments/{commentId}/block-author")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void blockAuthor(@PathVariable UUID productId, @PathVariable UUID commentId,
+            @AuthenticationPrincipal Jwt jwt) {
+        social.blockAuthor(productId, commentId, viewer(jwt));
+    }
+
     @PatchMapping("/comments/{commentId}")
     public ProductSocialService.CommentView edit(@PathVariable UUID productId, @PathVariable UUID commentId,
             @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody CommentInput input) {
@@ -97,6 +119,8 @@ public class ProductSocialController {
     private static UUID viewer(Jwt jwt) {
         return jwt == null ? null : UUID.fromString(jwt.getSubject());
     }
+
+    public record ReportInput(@NotNull CommentReportReason reason, @Size(max = 500) String details) {}
 
     public record CommentInput(@NotBlank @Size(max = 2000) String body) {}
 }

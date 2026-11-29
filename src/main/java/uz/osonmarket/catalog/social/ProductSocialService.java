@@ -7,18 +7,26 @@ import java.util.UUID;
 import org.springframework.data.domain.*;
 import org.springframework.data.web.PagedModel;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import uz.osonmarket.auth.api.AuthException;
+import uz.osonmarket.auth.persistence.AuthLocks;
 import uz.osonmarket.catalog.customer.tree.CatalogTreeService;
 import uz.osonmarket.domain.catalog.Product;
 import uz.osonmarket.domain.identity.User;
 import uz.osonmarket.domain.identity.UserProfile;
+import uz.osonmarket.profile.LegalTermsAcceptance;
 import uz.osonmarket.profile.ProfileService;
 
 @Service
 public class ProductSocialService {
+    private static final int REPORTS_PER_MINUTE = 5;
+
     private final EntityManager em;
+    private final JdbcTemplate db;
+    private final AuthLocks locks;
+    private final LegalTermsAcceptance terms;
     private final ProfileService profiles;
     private final CatalogTreeService catalog;
     private final ProductCommentRepository comments;
@@ -26,8 +34,11 @@ public class ProductSocialService {
     private final ProductCommentLikeRepository commentLikes;
 
     ProductSocialService(EntityManager em, CatalogTreeService catalog, ProductCommentRepository comments,
-                         ProductLikeRepository productLikes, ProductCommentLikeRepository commentLikes, ProfileService profiles) {
+                         ProductLikeRepository productLikes, ProductCommentLikeRepository commentLikes, ProfileService profiles, JdbcTemplate db, AuthLocks locks, LegalTermsAcceptance terms) {
+        this.terms = terms;
         this.em = em;
+        this.db = db;
+        this.locks = locks;
         this.profiles = profiles;
         this.catalog = catalog;
         this.comments = comments;
@@ -40,7 +51,7 @@ public class ProductSocialService {
         requireProduct(productId, LockModeType.NONE);
         return new Summary(productLikes.countByProductId(productId),
                 viewer != null && productLikes.findByProductIdAndUserId(productId, viewer).isPresent(),
-                comments.countByProductIdAndDeletedAtIsNull(productId));
+                viewer == null ? comments.countByProductIdAndDeletedAtIsNull(productId) : comments.visibleCommentCount(productId, viewer));
     }
 
     @Transactional(readOnly = true)
@@ -48,19 +59,37 @@ public class ProductSocialService {
         requireProduct(productId, LockModeType.NONE);
         var page = PageRequest.of(pageable.getPageNumber(), Math.min(pageable.getPageSize(), 50),
                 Sort.by("createdAt", "id"));
-        if (parentId == null) return new PagedModel<>(comments.findByProductIdAndParentIsNull(productId, page)
-                .map(comment -> view(comment, viewer)));
-        if (!comments.existsByIdAndProductId(parentId, productId)) throw commentMissing();
-        return new PagedModel<>(comments.findByProductIdAndParentId(productId, parentId, page)
-                .map(comment -> view(comment, viewer)));
+        if (parentId == null) {
+            var roots = viewer == null ? comments.findByProductIdAndParentIsNull(productId, page)
+                    : comments.visibleRoots(productId, viewer, page);
+            return new PagedModel<>(roots.map(comment -> view(comment, viewer)));
+        }
+        var parent = em.find(ProductComment.class, parentId);
+        if (parent == null || !productId.equals(parent.product.getId())) throw commentMissing();
+        if (viewer != null && parent.author != null && Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM personal_user_blocks WHERE blocker_id = ? AND blocked_id = ?)
+                """, Boolean.class, viewer, parent.author.getId()))) throw commentMissing();
+        var replies = viewer == null ? comments.findByProductIdAndParentId(productId, parentId, page)
+                : comments.visibleReplies(productId, parentId, viewer, page);
+        return new PagedModel<>(replies.map(comment -> view(comment, viewer)));
     }
 
     @Transactional
     public CommentView create(UUID productId, UUID parentId, UUID actor, String body) {
+        terms.requireAccepted(actor);
         var product = requireProduct(productId, LockModeType.NONE);
         var comment = new ProductComment();
         comment.product = product;
         comment.parent = parentId == null ? null : liveComment(productId, parentId);
+        if (comment.parent != null && comment.parent.author != null) {
+            UUID author = comment.parent.author.getId();
+            if (!actor.equals(author)) {
+                lockBlockPair(actor, author);
+                if (replyRestricted(actor, author)) {
+                    throw new AuthException(HttpStatus.FORBIDDEN, "social.reply.restricted");
+                }
+            }
+        }
         comment.author = em.getReference(User.class, actor);
         comment.body = body.strip();
         comment.createdAt = Instant.now();
@@ -70,6 +99,7 @@ public class ProductSocialService {
 
     @Transactional
     public CommentView edit(UUID productId, UUID commentId, UUID actor, String body) {
+        terms.requireAccepted(actor);
         requireProduct(productId, LockModeType.NONE);
         var comment = liveComment(productId, commentId);
         requireAuthor(comment, actor);
@@ -123,6 +153,114 @@ public class ProductSocialService {
         return new LikeView(commentLikes.countByCommentId(commentId), liked);
     }
 
+    @Transactional
+    public void report(UUID productId, UUID commentId, UUID reporter, CommentReportReason reason, String details) {
+        saveReport(productId, commentId, reporter, reason, details, false);
+    }
+
+    @Transactional
+    public void reportAuthor(UUID productId, UUID commentId, UUID reporter, CommentReportReason reason, String details) {
+        saveReport(productId, commentId, reporter, reason, details, true);
+    }
+
+    private void saveReport(UUID productId, UUID commentId, UUID reporter, CommentReportReason reason,
+                            String details, boolean authorReport) {
+        if (reporter == null) {
+            throw new AuthException(HttpStatus.UNAUTHORIZED, "auth.unauthorized");
+        }
+        requireProduct(productId, LockModeType.NONE);
+        locks.lock("product-comment-report:" + reporter);
+        if (db.queryForList("SELECT id FROM users WHERE id = ? FOR KEY SHARE", UUID.class, reporter).isEmpty()) {
+            throw new AuthException(HttpStatus.UNAUTHORIZED, "auth.unauthorized");
+        }
+        var comment = liveComment(productId, commentId);
+        if (comment.author == null) throw commentMissing();
+        UUID author = comment.author.getId();
+        if (author.equals(reporter)) {
+            throw new AuthException(HttpStatus.FORBIDDEN, "auth.forbidden");
+        }
+
+        String duplicateQuery = authorReport
+                ? "SELECT EXISTS (SELECT 1 FROM product_user_reports WHERE reporter_id = ? AND reported_user_id = ?)"
+                : "SELECT EXISTS (SELECT 1 FROM product_comment_reports WHERE reporter_id = ? AND comment_id = ?)";
+        if (Boolean.TRUE.equals(db.queryForObject(duplicateQuery, Boolean.class, reporter, authorReport ? author : commentId))) {
+            throw duplicateReport(authorReport);
+        }
+        Long recent = db.queryForObject("""
+                SELECT (SELECT count(*) FROM product_comment_reports
+                        WHERE reporter_id = ? AND created_at > statement_timestamp() - interval '1 minute')
+                     + (SELECT count(*) FROM product_user_reports
+                        WHERE reporter_id = ? AND created_at > statement_timestamp() - interval '1 minute')
+                """, Long.class, reporter, reporter);
+        if (recent != null && recent >= REPORTS_PER_MINUTE) {
+            throw new AuthException(HttpStatus.TOO_MANY_REQUESTS, "social.report.rateLimit");
+        }
+        String note = details == null ? null : details.strip();
+        String insert = authorReport ? """
+                INSERT INTO product_user_reports (reporter_id, source_comment_id, reported_user_id, reason, details, created_at)
+                VALUES (?, ?, ?, ?, ?, statement_timestamp())
+                ON CONFLICT (reporter_id, reported_user_id) DO NOTHING
+                """ : """
+                INSERT INTO product_comment_reports (reporter_id, comment_id, reported_user_id, reason, details, created_at)
+                VALUES (?, ?, ?, ?, ?, statement_timestamp())
+                ON CONFLICT (reporter_id, comment_id) DO NOTHING
+                """;
+        int created = db.update(insert, reporter, commentId, author, reason.name(),
+                note == null || note.isEmpty() ? null : note);
+        if (created == 0) throw duplicateReport(authorReport);
+    }
+
+    @Transactional
+    public void blockAuthor(UUID productId, UUID commentId, UUID viewer) {
+        requireProduct(productId, LockModeType.NONE);
+        var comment = liveComment(productId, commentId);
+        if (comment.author == null) throw commentMissing();
+        UUID author = comment.author.getId();
+        var blocker = em.find(User.class, viewer);
+        if (viewer.equals(author) || blocker == null || !"USER".equals(blocker.getRole())
+                || !"USER".equals(comment.author.getRole())) {
+            throw new AuthException(HttpStatus.FORBIDDEN, "auth.forbidden");
+        }
+        lockBlockPair(viewer, author);
+        db.update("""
+                INSERT INTO personal_user_blocks (id, blocker_id, blocked_id) VALUES (?, ?, ?)
+                ON CONFLICT (blocker_id, blocked_id) DO NOTHING
+                """, UUID.randomUUID(), viewer, author);
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.List<BlockedUser> blockedUsers(UUID viewer) {
+        return db.query("""
+                SELECT u.id, u.username FROM personal_user_blocks b JOIN users u ON u.id = b.blocked_id
+                WHERE b.blocker_id = ? ORDER BY u.username, u.id
+                """, (row, index) -> new BlockedUser(row.getObject("id", UUID.class), row.getString("username")), viewer);
+    }
+
+    @Transactional
+    public void unblockUser(UUID viewer, UUID blocked) {
+        lockBlockPair(viewer, blocked);
+        db.update("DELETE FROM personal_user_blocks WHERE blocker_id = ? AND blocked_id = ?", viewer, blocked);
+    }
+
+    private void lockBlockPair(UUID first, UUID second) {
+        String pair = first.compareTo(second) < 0 ? first + ":" + second : second + ":" + first;
+        locks.lock("personal-user-block:" + pair);
+    }
+
+    private boolean replyRestricted(UUID viewer, UUID author) {
+        return viewer != null && !viewer.equals(author) && Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM personal_user_blocks
+                    WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?))
+                """, Boolean.class, viewer, author, author, viewer));
+    }
+
+    public record BlockedUser(UUID id, String username) {}
+
+    private static AuthException duplicateReport(boolean authorReport) {
+        return new AuthException(HttpStatus.CONFLICT,
+                authorReport ? "social.report.authorDuplicate" : "social.report.duplicate");
+    }
+
     @Transactional(readOnly = true)
     public byte[] commentAvatar(UUID productId, UUID commentId) {
         requireProduct(productId, LockModeType.NONE);
@@ -167,12 +305,13 @@ public class ProductSocialService {
                 deleted ? null : comment.body, comment.createdAt, comment.editedAt,
                 deleted, deleted ? 0 : commentLikes.countByCommentId(comment.id),
                 !deleted && viewer != null && commentLikes.findByCommentIdAndUserId(comment.id, viewer).isPresent(),
-                comments.countByParentId(comment.id), !deleted && viewer != null && viewer.equals(comment.author.getId()));
+                (viewer == null ? comments.countByParentId(comment.id) : comments.visibleReplyCount(comment.id, viewer)), !deleted && viewer != null && viewer.equals(comment.author.getId()),
+                !deleted && replyRestricted(viewer, comment.author.getId()));
     }
 
     public record Summary(long likeCount, boolean likedByMe, long commentCount) {}
     public record LikeView(long likeCount, boolean likedByMe) {}
     public record CommentView(UUID id, UUID parentId, String authorUsername, String authorAvatarUrl, String body, Instant createdAt,
                               Instant editedAt, boolean deleted, long likeCount, boolean likedByMe,
-                              long replyCount, boolean ownedByMe) {}
+                              long replyCount, boolean ownedByMe, boolean replyRestricted) {}
 }
