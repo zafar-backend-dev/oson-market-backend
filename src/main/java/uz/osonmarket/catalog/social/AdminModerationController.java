@@ -20,12 +20,15 @@ public class AdminModerationController {
             FROM moderation_reports r
             LEFT JOIN users reporter ON reporter.id = r.reporter_id
             LEFT JOIN users target ON target.id = r.reported_user_id
+            LEFT JOIN user_profiles reporter_profile ON reporter_profile.user_id = reporter.id
+            LEFT JOIN user_profiles target_profile ON target_profile.user_id = target.id
             LEFT JOIN product_comments c ON c.id = r.comment_id
             LEFT JOIN products p ON p.id = c.product_id
             LEFT JOIN product_translations uz ON uz.product_id = p.id AND uz.language_code = 'uz'
             LEFT JOIN product_translations ru ON ru.product_id = p.id AND ru.language_code = 'ru'
             WHERE (:status = '' OR r.status = :status) AND (:kind = '' OR r.kind = :kind)
-            AND (:q = '' OR strpos(lower(concat_ws(' ', reporter.username, target.username,
+            AND (:q = '' OR strpos(lower(concat_ws(' ', reporter.username, target.username, reporter.email, target.email,
+                reporter_profile.first_name, reporter_profile.last_name, target_profile.first_name, target_profile.last_name,
                 uz.title, ru.title, p.slug, c.body, r.reason, r.details, r.decision_reason)), lower(:q)) > 0)
             """;
 
@@ -50,8 +53,8 @@ public class AdminModerationController {
                 .addValue("offset", (long) page * size).addValue("size", size);
         long total = db.queryForObject("SELECT count(*) " + FILTER, args, Long.class);
         var rows = db.query("""
-                SELECT r.id, r.kind, r.reporter_id, reporter.username AS reporter, r.reported_user_id,
-                       target.username AS target, target.role AS target_role, target.status AS target_status,
+                SELECT r.id, r.kind, r.reporter_id, COALESCE(NULLIF(trim(concat_ws(' ', reporter_profile.first_name, reporter_profile.last_name)), ''), NULLIF(reporter.email, ''), NULLIF(reporter.username, '')) AS reporter, r.reported_user_id,
+                       COALESCE(NULLIF(trim(concat_ws(' ', target_profile.first_name, target_profile.last_name)), ''), NULLIF(target.email, ''), NULLIF(target.username, '')) AS target, target.role AS target_role, target.status AS target_status,
                        r.comment_id, p.slug, uz.title AS title_uz, ru.title AS title_ru,
                        c.body, r.reason, r.details, r.created_at, r.status, r.decision_reason, r.decision_reason_ru
                 """ + FILTER + " ORDER BY r.created_at DESC, r.kind, r.id DESC LIMIT :size OFFSET :offset",
@@ -63,6 +66,15 @@ public class AdminModerationController {
                         row.getObject("created_at", OffsetDateTime.class), row.getString("status"),
                         row.getString("decision_reason"), row.getString("decision_reason_ru")));
         return new ReportPage(rows, total);
+    }
+
+    @GetMapping("/counts")
+    public Map<String, Long> counts() {
+        var counts = new java.util.LinkedHashMap<String, Long>();
+        for (var status : Status.values()) counts.put(status.name(), 0L);
+        db.query("SELECT status, count(*) FROM moderation_reports GROUP BY status", Map.of(),
+                (org.springframework.jdbc.core.RowCallbackHandler) row -> counts.put(row.getString(1), row.getLong(2)));
+        return counts;
     }
 
     @GetMapping("/new-count")
@@ -101,17 +113,29 @@ public class AdminModerationController {
     @Transactional
     public void removeComment(@PathVariable UUID commentId, @Valid @RequestBody Removal input) {
         var params = Map.of("id", commentId);
-        var authors = db.query("""
-                UPDATE product_comments SET deleted_at=now(), body=''
-                WHERE id=:id AND deleted_at IS NULL AND author_id IS NOT NULL RETURNING author_id
-                """, params, (r, n) -> r.getObject(1, UUID.class));
-        if (authors.isEmpty()) throw new AuthException(HttpStatus.NOT_FOUND, "social.comment.notFound");
+        var comments = db.query("""
+                WITH removed AS (
+                    UPDATE product_comments SET deleted_at=now(), body=''
+                    WHERE id=:id AND deleted_at IS NULL AND author_id IS NOT NULL
+                    RETURNING author_id, product_id
+                )
+                SELECT removed.author_id, COALESCE(uz.title, ru.title, p.slug) AS title_uz,
+                       COALESCE(ru.title, uz.title, p.slug) AS title_ru
+                FROM removed
+                JOIN products p ON p.id=removed.product_id
+                LEFT JOIN product_translations uz ON uz.product_id=p.id AND uz.language_code='uz'
+                LEFT JOIN product_translations ru ON ru.product_id=p.id AND ru.language_code='ru'
+                """, params, (r, n) -> new Removed(r.getObject(1, UUID.class), r.getString(2), r.getString(3)));
+        if (comments.isEmpty()) throw new AuthException(HttpStatus.NOT_FOUND, "social.comment.notFound");
+        var comment = comments.get(0);
         db.update("DELETE FROM product_comment_likes WHERE comment_id=:id", params);
-        messages.send(authors.get(0), new SystemMessages.Content(
+        messages.send(comment.author(), new SystemMessages.Content(
                 "Izohingiz o‘chirildi", "Ваш комментарий удалён",
-                "Sabab: " + input.reason().strip(), "Причина: " + input.reasonRu().strip()));
+                "Mahsulot: " + comment.titleUz() + "\nAmal: izoh o‘chirildi.\nSabab: " + input.reason().strip(),
+                "Товар: " + comment.titleRu() + "\nДействие: комментарий удалён.\nПричина: " + input.reasonRu().strip()));
     }
 
+    private record Removed(UUID author, String titleUz, String titleRu) {}
     private record Review(String status, UUID reporter) {}
     public record Removal(@NotBlank @Size(max = 1000) String reason, @NotBlank @Size(max = 1000) String reasonRu) {}
 
