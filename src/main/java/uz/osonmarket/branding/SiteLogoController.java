@@ -126,7 +126,11 @@ class SiteLogoService {
     @Transactional
     public void seed() throws IOException {
         locks.lock(NAMESPACE);
-        if (em.find(SiteLogo.class, 1) != null) return;
+        var current = em.find(SiteLogo.class, 1);
+        if (current != null) {
+            warmCompactLogo(current.media);
+            return;
+        }
         try (var input = new ClassPathResource("branding/llogo.png").getInputStream()) {
             byte[] bytes = input.readAllBytes();
             try (var metadata = new java.io.ByteArrayInputStream(bytes)) {
@@ -179,8 +183,18 @@ class SiteLogoService {
         logo.updatedAt = Instant.now();
         if (current == null) em.persist(logo);
         em.flush();
+        if (id == 1) warmCompactLogo(logo.media);
         images.deleteOwned(previous, namespace);
         return new SiteLogoController.LogoView(url, logo.updatedAt);
+    }
+
+    private void warmCompactLogo(MediaFile media) {
+        try {
+            variants.webp(media.getId(), 384, () -> images.readMedia(media));
+        } catch (IOException e) {
+            org.slf4j.LoggerFactory.getLogger(SiteLogoService.class)
+                    .warn("Compact site logo could not be prepared", e);
+        }
     }
 }
 
