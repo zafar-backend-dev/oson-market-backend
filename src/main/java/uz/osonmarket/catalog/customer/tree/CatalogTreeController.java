@@ -50,7 +50,7 @@ public class CatalogTreeController {
     }
 
     @GetMapping(value = "/brands/{id}/logo", produces = MediaType.IMAGE_PNG_VALUE)
-    public byte[] brandLogo(@PathVariable UUID id) {
-        return catalog.brandLogo(id);
+    public ResponseEntity<byte[]> brandLogo(@PathVariable UUID id, WebRequest request) {
+        return uz.osonmarket.catalog.media.RevalidatedImage.publicPng(catalog.brandLogo(id), request);
     }
 }

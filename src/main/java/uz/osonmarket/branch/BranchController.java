@@ -6,6 +6,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PagedModel;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.context.request.WebRequest;
+import uz.osonmarket.catalog.media.RevalidatedImage;
 
 @RestController
 @RequestMapping("/api/branches")
@@ -22,8 +24,7 @@ public class BranchController {
     }
 
     @GetMapping(value = "/{id}/image", produces = MediaType.IMAGE_PNG_VALUE)
-    public ResponseEntity<byte[]> image(@PathVariable UUID id) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_PNG)
-                .body(branches.publicImage(id));
+    public ResponseEntity<byte[]> image(@PathVariable UUID id, WebRequest request) {
+        return RevalidatedImage.publicPng(branches.publicImage(id), request);
     }
 }

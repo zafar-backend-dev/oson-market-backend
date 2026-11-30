@@ -42,9 +42,9 @@ public class ProductSocialController {
     }
 
     @GetMapping(value = "/comments/{commentId}/avatar", produces = MediaType.IMAGE_PNG_VALUE)
-    public ResponseEntity<byte[]> avatar(@PathVariable UUID productId, @PathVariable UUID commentId) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_PNG)
-                .body(social.commentAvatar(productId, commentId));
+    public ResponseEntity<byte[]> avatar(@PathVariable UUID productId, @PathVariable UUID commentId,
+            org.springframework.web.context.request.WebRequest request) {
+        return uz.osonmarket.catalog.media.RevalidatedImage.publicPng(social.commentAvatar(productId, commentId), request);
     }
 
     @PostMapping("/comments")

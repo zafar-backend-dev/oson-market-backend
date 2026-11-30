@@ -3,6 +3,8 @@ package uz.osonmarket.branding;
 import jakarta.persistence.*;
 import java.io.IOException;
 import java.time.Instant;
+import java.time.Duration;
+import org.springframework.web.context.request.WebRequest;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.io.ClassPathResource;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import uz.osonmarket.auth.persistence.AuthLocks;
 import uz.osonmarket.catalog.media.CatalogImages;
+import uz.osonmarket.catalog.media.ProductImageVariants;
 import uz.osonmarket.domain.media.MediaFile;
 import uz.osonmarket.profile.AvatarImages;
 import uz.osonmarket.profile.AvatarImages.Image;
@@ -28,11 +31,11 @@ public class SiteLogoController {
         this.images = images;
     }
 
-    @GetMapping(value = "/api/site/logo", produces = MediaType.IMAGE_PNG_VALUE)
-    public ResponseEntity<byte[]> logo() {
-        var image = logos.read();
-        if (image == null) return ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build();
-        return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).cacheControl(CacheControl.noStore()).body(image);
+    @GetMapping("/api/site/logo")
+    public ResponseEntity<byte[]> logo(@RequestParam(required = false) String v,
+                                       @RequestParam(defaultValue = "original") String size,
+                                       WebRequest request) throws IOException {
+        return asset(1, v, "compact".equals(size), request);
     }
 
     @PutMapping(value = "/api/admin/site/logo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -46,24 +49,40 @@ public class SiteLogoController {
     }
 
     @GetMapping(value = "/api/site/brand-banner", produces = MediaType.IMAGE_PNG_VALUE)
-    public ResponseEntity<byte[]> banner() {
-        var image = logos.read(2);
-        if (image == null) return ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build();
-        return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).cacheControl(CacheControl.noStore()).body(image);
+    public ResponseEntity<byte[]> banner(@RequestParam(defaultValue = "uz") String lang,
+                                         @RequestParam(required = false) String v, WebRequest request) throws IOException {
+        return asset(bannerId(lang), v, false, request);
+    }
+
+    private ResponseEntity<byte[]> asset(int id, String version, boolean compact, WebRequest request) throws IOException {
+        var result = logos.read(id, version, compact, request);
+        if (result == null) return ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build();
+        var response = ResponseEntity.status(result.bytes() == null ? HttpStatus.NOT_MODIFIED : HttpStatus.OK)
+                .eTag(result.etag()).cacheControl(result.cache());
+        return response.contentType(compact ? MediaType.parseMediaType("image/webp") : MediaType.IMAGE_PNG)
+                .body(result.bytes());
+    }
+
+    private static int bannerId(String lang) {
+        return switch (lang) {
+            case "uz" -> 2;
+            case "ru" -> 3;
+            default -> throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST);
+        };
     }
 
     @PutMapping(value = "/api/admin/site/brand-banner", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public LogoView updateBanner(@RequestPart("file") MultipartFile file) {
-        return logos.replaceBanner(images.read(file));
+    public LogoView updateBanner(@RequestParam(defaultValue = "uz") String lang, @RequestPart("file") MultipartFile file) {
+        return logos.replaceBanner(bannerId(lang), images.read(file));
     }
 
     @DeleteMapping("/api/admin/site/brand-banner")
-    public ResponseEntity<Void> removeBanner() {
-        logos.removeBanner();
+    public ResponseEntity<Void> removeBanner(@RequestParam(defaultValue = "uz") String lang) {
+        logos.removeBanner(bannerId(lang));
         return ResponseEntity.noContent().build();
     }
 
-    public record BrandingView(Instant logoVersion, Instant bannerVersion) {}
+    public record BrandingView(Instant logoVersion, Instant bannerVersion, Instant bannerRuVersion) {}
 
     @Bean
     ApplicationRunner seedSiteLogo() {
@@ -79,23 +98,30 @@ class SiteLogoService {
     private final EntityManager em;
     private final CatalogImages images;
     private final AuthLocks locks;
+    private final ProductImageVariants variants;
 
-    SiteLogoService(EntityManager em, CatalogImages images, AuthLocks locks) {
+    SiteLogoService(EntityManager em, CatalogImages images, AuthLocks locks, ProductImageVariants variants) {
         this.em = em;
         this.images = images;
         this.locks = locks;
+        this.variants = variants;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public byte[] read() {
-        return read(1);
-    }
-
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public byte[] read(int id) {
+    public Asset read(int id, String version, boolean compact, WebRequest request) throws IOException {
         var logo = em.find(SiteLogo.class, id);
-        return logo == null ? null : images.readMedia(logo.media);
+        if (logo == null) return null;
+        var mediaId = logo.media.getId();
+        String etag = "\"" + mediaId + (compact ? "-webp-384-v1" : "") + "\"";
+        boolean versionMatches = logo.updatedAt.toString().equals(version);
+        var cache = versionMatches ? CacheControl.maxAge(Duration.ofDays(30)).cachePublic().immutable()
+                : CacheControl.noCache().cachePublic();
+        if (request.checkNotModified(etag)) return new Asset(etag, cache, null);
+        return new Asset(etag, cache, compact
+                ? variants.webp(mediaId, 384, () -> images.readMedia(logo.media)) : images.readMedia(logo.media));
     }
+
+    record Asset(String etag, CacheControl cache, byte[] bytes) {}
 
     @Transactional
     public void seed() throws IOException {
@@ -121,24 +147,28 @@ class SiteLogoService {
     public SiteLogoController.BrandingView versions() {
         var logo = em.find(SiteLogo.class, 1);
         var banner = em.find(SiteLogo.class, 2);
+        var russian = em.find(SiteLogo.class, 3);
         return new SiteLogoController.BrandingView(logo == null ? null : logo.updatedAt,
-                banner == null ? null : banner.updatedAt);
+                banner == null ? null : banner.updatedAt, russian == null ? null : russian.updatedAt);
     }
 
     @Transactional
-    public SiteLogoController.LogoView replaceBanner(Image image) {
-        locks.lock("site-banner");
-        return store(em.find(SiteLogo.class, 2), image, 2, "site-banner", "/api/site/brand-banner");
+    public SiteLogoController.LogoView replaceBanner(int id, Image image) {
+        String namespace = id == 2 ? "site-banner" : "site-banner-ru";
+        locks.lock(namespace);
+        return store(em.find(SiteLogo.class, id), image, id, namespace,
+                "/api/site/brand-banner?lang=" + (id == 2 ? "uz" : "ru"));
     }
 
     @Transactional
-    public void removeBanner() {
-        locks.lock("site-banner");
-        var banner = em.find(SiteLogo.class, 2);
+    public void removeBanner(int id) {
+        String namespace = id == 2 ? "site-banner" : "site-banner-ru";
+        locks.lock(namespace);
+        var banner = em.find(SiteLogo.class, id);
         if (banner == null) return;
         em.remove(banner);
         em.flush();
-        images.deleteOwned(banner.media, "site-banner");
+        images.deleteOwned(banner.media, namespace);
     }
 
     private SiteLogoController.LogoView store(SiteLogo current, Image image, int id, String namespace, String url) {

@@ -30,7 +30,8 @@ public class CategoryController {
     }
 
     @GetMapping(value = "/{id}/image", produces = MediaType.IMAGE_PNG_VALUE)
-    public byte[] image(@PathVariable UUID id) {
-        return categories.image(id);
+    public org.springframework.http.ResponseEntity<byte[]> image(@PathVariable UUID id,
+            org.springframework.web.context.request.WebRequest request) {
+        return uz.osonmarket.catalog.media.RevalidatedImage.publicPng(categories.image(id), request);
     }
 }
