@@ -68,18 +68,28 @@ public class SecurityConfig {
     }
 
     @Bean
-    JwtDecoder jwtDecoder(SecretKey key, UserRepository users, uz.osonmarket.recovery.DeletionLedger ledger) {
+    JwtDecoder jwtDecoder(SecretKey key, UserRepository users, uz.osonmarket.recovery.DeletionLedger ledger,
+                          org.springframework.jdbc.core.JdbcTemplate db) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 new JwtTimestampValidator(Duration.ZERO), new JwtIssuerValidator(AccessTokens.ISSUER), token -> {
                     try {
                         UUID userId = UUID.fromString(token.getSubject());
+                        Object sessionClaim = token.getClaims().get("sid");
+                        if (!(sessionClaim instanceof String session)) {
+                            return OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token"));
+                        }
+                        UUID sessionId = UUID.fromString(session);
                         Number version = token.getClaim("ver");
                         boolean valid = users.findById(userId)
                                 .filter(user -> "ACTIVE".equals(user.getStatus()) && user.getEmailVerifiedAt() != null
                                         && version != null && Objects.equals(user.getCredentialVersion(), version.intValue()))
                                 .isPresent();
-                        if (valid && !ledger.contains(userId)) {
+                        if (valid && !ledger.contains(userId) && Boolean.TRUE.equals(db.queryForObject("""
+                                SELECT EXISTS (SELECT 1 FROM refresh_tokens
+                                    WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+                                      AND expires_at > CURRENT_TIMESTAMP)
+                                """, Boolean.class, sessionId, userId))) {
                             return OAuth2TokenValidatorResult.success();
                         }
                     } catch (IllegalArgumentException | ClassCastException ignored) {

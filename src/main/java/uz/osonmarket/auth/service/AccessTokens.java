@@ -20,11 +20,11 @@ public class AccessTokens {
         this.ttl = ttl;
     }
 
-    public Token issue(User user) {
+    public Token issue(User user, UUID sessionId) {
         Instant now = Instant.now();
         JwtClaimsSet claims = JwtClaimsSet.builder().issuer(ISSUER).subject(user.getId().toString())
                 .id(UUID.randomUUID().toString()).issuedAt(now).expiresAt(now.plusSeconds(ttl))
-                .claim("ver", user.getCredentialVersion()).build();
+                .claim("ver", user.getCredentialVersion()).claim("sid", sessionId.toString()).build();
         String value = encoder.encode(JwtEncoderParameters.from(
                 JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
         return new Token(value, "Bearer", ttl);

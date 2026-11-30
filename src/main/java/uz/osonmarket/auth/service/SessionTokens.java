@@ -43,7 +43,7 @@ public class SessionTokens {
         stored.setTokenHash(hash(secret));
         stored.setExpiresAt(Instant.now().plusSeconds(ttl));
         em.persist(stored);
-        var token = access.issue(user);
+        var token = access.issue(user, stored.getId());
         return new AccessTokens.Token(token.accessToken(), token.tokenType(), token.expiresIn(), secret);
     }
 
@@ -58,7 +58,8 @@ public class SessionTokens {
                     .setParameter("hash", hash(secret)).setParameter("now", Instant.now())
                     .getResultList().stream().findFirst();
             if (stored.isPresent() && !ledger.contains(stored.get().getUser().getId())) {
-                return access.issue(stored.get().getUser());
+                var session = stored.get();
+                return access.issue(session.getUser(), session.getId());
             }
         }
         throw new AuthException(HttpStatus.UNAUTHORIZED, "auth.session.expired");
