@@ -26,9 +26,10 @@ public class CurrentAccount {
         UserProfile profile = em.find(UserProfile.class, id);
         String languageCode = user.getPreferredLanguage() == null ? "uz" : user.getPreferredLanguage().getCode();
         return new View(id, user.getEmail(), user.getUsername(), user.getRole(), languageCode,
+                user.isReviewerTestAccount(),
                 profile == null ? null : profile.getFirstName(), profile == null ? null : profile.getLastName());
     }
 
     public record View(UUID id, String email, String username, String role, String language,
-                       String firstName, String lastName) {}
+                       boolean reviewerTestAccount, String firstName, String lastName) {}
 }

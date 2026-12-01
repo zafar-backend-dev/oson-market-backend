@@ -32,9 +32,13 @@ public class AuthController {
     }
 
     @PostMapping("/sign-in")
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    public ResponseEntity<Challenge> signIn(@Valid @RequestBody AuthRequests.SignIn input, Locale locale) {
-        return challenge(auth.signIn(input.login(), input.password(), locale), "auth.code.sent", locale);
+    public ResponseEntity<?> signIn(@Valid @RequestBody AuthRequests.SignIn input, Locale locale,
+                                    HttpServletRequest request) {
+        var result = auth.signIn(input.login(), input.password(), locale);
+        if (result.requiresCode()) {
+            return challenge(result.challengeId(), "auth.code.sent", locale);
+        }
+        return login(HttpStatus.OK, result.token(), locale, request);
     }
 
     @PostMapping("/sign-in/verify")

@@ -9,6 +9,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.annotation.Isolation;
 import uz.osonmarket.order.OrderOperationsService.OrderChangedEvent;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 import org.hibernate.Hibernate;
 import org.hibernate.proxy.HibernateProxy;
@@ -20,20 +21,24 @@ import uz.osonmarket.auth.api.AuthException;
 
 @Service
 public class PaymentPreparationService {
+    private static final UUID TEST_CARD_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private final JdbcTemplate jdbc;
     private final OrderPaymentTermsRepository terms;
     private final PaymentRepository payments;
+    private final PaymentMethodRepository methods;
     private final PaymentBankCardRepository cards;
     private final BankCardCrypto crypto;
     private final ApplicationEventPublisher events;
     private final uz.osonmarket.chat.OrderChatNotices chat;
 
     public PaymentPreparationService(JdbcTemplate jdbc, OrderPaymentTermsRepository terms,
-                                     PaymentRepository payments, PaymentBankCardRepository cards, BankCardCrypto crypto,
+                                     PaymentRepository payments, PaymentMethodRepository methods,
+                                     PaymentBankCardRepository cards, BankCardCrypto crypto,
                                      ApplicationEventPublisher events, uz.osonmarket.chat.OrderChatNotices chat) {
         this.jdbc = jdbc;
         this.terms = terms;
         this.payments = payments;
+        this.methods = methods;
         this.cards = cards;
         this.crypto = crypto;
         this.events = events;
@@ -46,21 +51,33 @@ public class PaymentPreparationService {
         PaymentPreparationDto.Balance balance = balance(order, terms.findById(orderId).orElse(null));
         BigDecimal pending = pendingAmount(orderId).setScale(2);
         BigDecimal available = payable(order) ? balance.remaining().subtract(pending).max(BigDecimal.ZERO).setScale(2) : BigDecimal.ZERO.setScale(2);
-        var options = payable(order) && available.signum() > 0
+        var options = order.reviewerTestOrder()
+                ? payable(order) && available.signum() > 0
+                    ? List.of(testOption(locale, balance.currency(), available))
+                    : List.<PaymentPreparationDto.Option>of()
+                : payable(order) && available.signum() > 0
                 ? cards.findAvailableCardOptions(balance.currency(), available).stream()
                         .map(card -> option(card, locale, card.details, card.bankName, card.cardLabel)).toList()
                 : java.util.List.<PaymentPreparationDto.Option>of();
         var drafts = payable(order) && balance.remaining().signum() > 0
-                ? payments.findTop20ByOrderTerms_OrderIdAndStatusAndBankCardIsNotNullOrderByPreparedAtDescIdDesc(
-                        orderId, PaymentStatus.DRAFT).stream()
+                ? (order.reviewerTestOrder()
+                    ? payments.findTop20ByOrderTerms_OrderIdAndStatusOrderByPreparedAtDescIdDesc(orderId, PaymentStatus.DRAFT)
+                    : payments.findTop20ByOrderTerms_OrderIdAndStatusAndBankCardIsNotNullOrderByPreparedAtDescIdDesc(
+                            orderId, PaymentStatus.DRAFT)).stream()
                         .map(draft -> {
+                            if (draft.paymentMethodCode == PaymentMethodCode.TEST) {
+                                return new PaymentPreparationDto.Draft(draft.id, draft.idempotencyKey,
+                                        TEST_CARD_ID, PaymentMethodCode.TEST, "TEST", "Sinov usuli",
+                                        draft.requestedAmount);
+                            }
                             var card = Hibernate.unproxy(draft.bankCard, PaymentBankCard.class);
                             return new PaymentPreparationDto.Draft(draft.id, draft.idempotencyKey, card.id,
                                     draft.paymentMethodCode, draft.cardBankName == null ? card.bankName : draft.cardBankName,
                                     "•••• " + card.panLast4, draft.requestedAmount);
                         }).toList()
                 : java.util.List.<PaymentPreparationDto.Draft>of();
-        return new PaymentPreparationDto.Options(balance, options, drafts, pending, applications(orderId), available, available.signum() > 0 && cashEnabled());
+        return new PaymentPreparationDto.Options(balance, options, drafts, pending, applications(orderId), available,
+                !order.reviewerTestOrder() && available.signum() > 0 && cashEnabled());
     }
 
     private List<PaymentPreparationDto.Application> applications(UUID orderId) {
@@ -111,9 +128,36 @@ public class PaymentPreparationService {
             throw error(HttpStatus.BAD_REQUEST, "amount");
         }
         if (prior != null && (prior.status != PaymentStatus.DRAFT
-                || !input.cardId().equals(cardId(prior.bankCard))
+                || !Objects.equals(input.cardId(), cardId(prior.bankCard))
                 || prior.requestedAmount.compareTo(amount) != 0)) {
             throw error(HttpStatus.CONFLICT, "idempotency");
+        }
+
+        if (order.reviewerTestOrder()) {
+            if (!TEST_CARD_ID.equals(input.cardId()) || (prior != null && prior.paymentMethodCode != PaymentMethodCode.TEST)) {
+                throw error(HttpStatus.CONFLICT, "testMethodOnly");
+            }
+            Payment draft = prior;
+            if (draft == null) {
+                existingTerms = lockTerms(order, existingTerms);
+                draft = new Payment();
+                draft.orderTerms = existingTerms;
+                draft.paymentMethod = methods.lockByCode(PaymentMethodCode.TEST)
+                        .orElseThrow(() -> error(HttpStatus.CONFLICT, "testMethodUnavailable"));
+                draft.paymentMethodCode = PaymentMethodCode.TEST;
+                draft.requestedAmount = amount;
+                draft.currency = balance.currency();
+                draft.status = PaymentStatus.DRAFT;
+                draft.idempotencyKey = key;
+                draft.preparedAt = Instant.now();
+                draft = payments.saveAndFlush(draft);
+                events.publishEvent(new OrderChangedEvent(owner, orderId));
+            }
+            return new PaymentPreparationDto.Instructions(draft.id, draft.status, balance, amount.setScale(2),
+                    testOption(locale, balance.currency(), amount), null, null,
+                    "ru".equals(locale.getLanguage())
+                            ? "Это безопасный тестовый платеж. Не переводите деньги."
+                            : "Bu xavfsiz sinov to‘lovi. Hech qanday pul o‘tkazmang.");
         }
 
         PaymentBankCard card = availableCard(input.cardId(), prior);
@@ -167,6 +211,11 @@ public class PaymentPreparationService {
                 || !payment.cardDetails.allows(payment.requestedAmount))) {
             throw error(HttpStatus.CONFLICT, "cardLimits");
         }
+        if (order.reviewerTestOrder()) {
+            if (payment.paymentMethodCode != PaymentMethodCode.TEST) throw error(HttpStatus.CONFLICT, "testMethodOnly");
+            return;
+        }
+        if (payment.paymentMethodCode == PaymentMethodCode.TEST) throw error(HttpStatus.CONFLICT, "testMethodOnly");
         availableCard(cardId(payment.bankCard), payment);
     }
 
@@ -198,13 +247,15 @@ public class PaymentPreparationService {
         // The same order row is locked by order cancellation and fulfillment changes.
         String query = """
                 SELECT o.id, o.grand_total, o.currency_code, o.status, (o.paid_at IS NOT NULL) AS paid,
+                       o.reviewer_test_order,
                        EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.payment_method_code = 'CASH') AS cash
                 FROM orders o JOIN users u ON u.id = o.user_id
                 WHERE o.id = ? AND o.user_id = ? AND u.role = 'USER'
                 """;
         return jdbc.query(lock ? query + " FOR UPDATE OF o" : query, (rs, row) ->
                 new Order(rs.getObject("id", UUID.class), rs.getBigDecimal("grand_total"),
-                        rs.getString("currency_code"), rs.getString("status"), rs.getBoolean("paid"), rs.getBoolean("cash")),
+                        rs.getString("currency_code"), rs.getString("status"), rs.getBoolean("paid"),
+                        rs.getBoolean("cash"), rs.getBoolean("reviewer_test_order")),
                 orderId, owner).stream().findFirst()
                 .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "order"));
     }
@@ -247,6 +298,7 @@ public class PaymentPreparationService {
     @Transactional
     public PaymentPreparationDto.Application cash(UUID owner, UUID orderId, UUID key, PaymentPreparationDto.Cash input) {
         var order = ownedOrder(owner, orderId, true);
+        if (order.reviewerTestOrder()) throw error(HttpStatus.CONFLICT, "testMethodOnly");
         var prior = payments.findByOrderTerms_OrderIdAndIdempotencyKey(orderId, key).orElse(null);
         if (prior != null) {
             if (prior.paymentMethodCode != PaymentMethodCode.CASH ||
@@ -313,5 +365,16 @@ public class PaymentPreparationService {
         return new AuthException(status, "payment.prepare." + code);
     }
 
-    record Order(UUID id, BigDecimal total, String currency, String status, boolean paid, boolean cashFulfillment) {}
+    private static PaymentPreparationDto.Option testOption(Locale locale, String currency, BigDecimal maximum) {
+        return new PaymentPreparationDto.Option(TEST_CARD_ID, PaymentMethodCode.TEST,
+                "ru".equals(locale.getLanguage()) ? "Тестовый способ" : "Sinov usuli",
+                "TEST", "No money transfer", "Pul o‘tkazilmaydi", currency, null, null, maximum);
+    }
+
+    record Order(UUID id, BigDecimal total, String currency, String status, boolean paid,
+                 boolean cashFulfillment, boolean reviewerTestOrder) {
+        Order(UUID id, BigDecimal total, String currency, String status, boolean paid, boolean cashFulfillment) {
+            this(id, total, currency, status, paid, cashFulfillment, false);
+        }
+    }
 }

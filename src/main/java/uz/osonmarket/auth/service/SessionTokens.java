@@ -50,7 +50,8 @@ public class SessionTokens {
             if (registration) em.flush();
             notices.send(user.getId(), registration ? AccountSecurityNotices.Event.SIGN_UP : AccountSecurityNotices.Event.SIGN_IN);
         }
-        return new AccessTokens.Token(token.accessToken(), token.tokenType(), token.expiresIn(), secret);
+        return new AccessTokens.Token(token.accessToken(), token.tokenType(), token.expiresIn(), secret,
+                token.reviewerTestMode());
     }
 
     @Transactional(readOnly = true)

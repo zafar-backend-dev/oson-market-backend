@@ -27,6 +27,9 @@ class CustomerOrder {
     String telegramAddress;
     @Column(length = 32)
     String status;
+    @org.hibernate.annotations.ColumnDefault("false")
+    @Column(name = "reviewer_test_order", nullable = false)
+    boolean reviewerTestOrder;
     @Enumerated(EnumType.STRING)
     @Column(length = 16)
     FulfillmentMethod fulfillmentMethod;

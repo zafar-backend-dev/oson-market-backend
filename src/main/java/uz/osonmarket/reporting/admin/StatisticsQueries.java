@@ -9,27 +9,32 @@ final class StatisticsQueries {
     static List<Query> forSection(Section section) {
         return switch (section) {
             case OVERVIEW -> List.of(one("totals", """
-                    select (select count(*) from users) accounts,
-                           (select count(*) from users where created_at >= :start and created_at < :end) new_accounts,
+                    select (select count(*) from users where reviewer_test_account is false) accounts,
+                           (select count(*) from users where reviewer_test_account is false and created_at >= :start and created_at < :end) new_accounts,
                            (select count(*) from products) products,
                            (select count(*) from categories) categories,
                            (select count(*) from brands) brands,
                            (select count(*) from branches) branches,
-                           (select count(*) from orders where placed_at >= :start and placed_at < :end) orders,
+                           (select count(*) from orders where reviewer_test_order is false and placed_at >= :start and placed_at < :end) orders,
                            (select count(*) from product_comments where deleted_at is null) visible_comments,
                            (select count(*) from product_likes) product_likes,
                            (select count(*) from order_notifications where read_at is null) unread_notifications
                     """), orderMoney(), timeline());
             case ORDERS -> List.of(orderMoney(), timeline(),
-                    group("by_status", "status", "orders", "placed_at >= :start and placed_at < :end"),
-                    group("by_fulfillment", "fulfillment_method", "orders", "placed_at >= :start and placed_at < :end"),
-                    group("status_changes", "old_status, new_status", "order_status_history", "created_at >= :start and created_at < :end"),
-                    group("ratings", "service_rating", "orders", "rated_at >= :start and rated_at < :end"),
+                    group("by_status", "status", "orders", "reviewer_test_order is false and placed_at >= :start and placed_at < :end"),
+                    group("by_fulfillment", "fulfillment_method", "orders", "reviewer_test_order is false and placed_at >= :start and placed_at < :end"),
+                    many("status_changes", """
+                        select h.old_status, h.new_status, count(*) total
+                        from order_status_history h join orders o on o.id = h.order_id
+                        where o.reviewer_test_order is false and h.created_at >= :start and h.created_at < :end
+                        group by h.old_status, h.new_status order by total desc, h.old_status, h.new_status
+                        """),
+                    group("ratings", "service_rating", "orders", "reviewer_test_order is false and rated_at >= :start and rated_at < :end"),
                     many("top_variants", """
                         select i.variant_id, i.sku_snapshot, o.currency_code, count(distinct o.id) orders,
                                sum(i.quantity) units, sum(i.line_total) line_total, sum(i.discount_amount) discount
                         from order_items i join orders o on o.id = i.order_id
-                        where o.placed_at >= :start and o.placed_at < :end and o.status in ('DELIVERED', 'PICKED_UP')
+                        where o.reviewer_test_order is false and o.placed_at >= :start and o.placed_at < :end and o.status in ('DELIVERED', 'PICKED_UP')
                         group by i.variant_id, i.sku_snapshot, o.currency_code
                         order by units desc, i.sku_snapshot, i.variant_id, o.currency_code limit :limit
                         """),
@@ -39,7 +44,7 @@ final class StatisticsQueries {
                                count(*) filter (where service_rating is not null) rated_cohort_orders,
                                avg(service_rating) average_cohort_rating,
                                avg(delivery_distance_km) average_delivery_distance_km
-                        from orders where placed_at >= :start and placed_at < :end
+                        from orders where reviewer_test_order is false and placed_at >= :start and placed_at < :end
                         """));
             case CATALOG -> List.of(one("inventory", """
                     select (select count(*) from products) products,
@@ -82,22 +87,23 @@ final class StatisticsQueries {
                         """));
             case CUSTOMERS -> List.of(one("accounts", """
                     select count(*) total,
-                           count(*) filter (where u.created_at >= :start and u.created_at < :end) registrations,
-                           count(*) filter (where u.email_verified_at is not null) verified,
-                           count(*) filter (where u.google_subject is not null) google_linked,
+                           count(*) filter (where u.reviewer_test_account is false and u.created_at >= :start and u.created_at < :end) registrations,
+                           count(*) filter (where u.reviewer_test_account is false and u.email_verified_at is not null) verified,
+                           count(*) filter (where u.reviewer_test_account is false and u.google_subject is not null) google_linked,
                            count(*) filter (where nullif(btrim(p.first_name), '') is not null
                              and nullif(btrim(p.last_name), '') is not null
                              and nullif(btrim(p.phone), '') is not null) complete_profiles,
                            count(p.avatar_media_id) profiles_with_avatar
                     from users u left join user_profiles p on p.user_id = u.id
+                    where u.reviewer_test_account is false
                     """),
-                    group("by_role", "role", "users", "true"),
-                    group("by_status", "status", "users", "true"),
-                    group("by_language", "preferred_language_code", "users", "true"),
+                    group("by_role", "role", "users", "reviewer_test_account is false"),
+                    group("by_status", "status", "users", "reviewer_test_account is false"),
+                    group("by_language", "preferred_language_code", "users", "reviewer_test_account is false"),
                     many("order_frequency", """
                         select orders_per_customer, count(*) customers
                         from (select user_id, count(*) orders_per_customer from orders
-                              where user_id is not null and status <> 'CANCELLED'
+                              where user_id is not null and reviewer_test_order is false and status <> 'CANCELLED'
                                 and placed_at >= :start and placed_at < :end group by user_id) frequency
                         group by orders_per_customer order by orders_per_customer
                         """), timeline());
@@ -112,7 +118,7 @@ final class StatisticsQueries {
                                coalesce(sum(o.shipping_total) filter (where o.status = 'DELIVERED'), 0) delivered_shipping,
                                avg(o.delivery_distance_km) average_distance_km, avg(o.service_rating) average_rating
                         from orders o left join branches b on b.id = o.fulfillment_branch_id
-                        where o.placed_at >= :start and o.placed_at < :end
+                        where o.reviewer_test_order is false and o.placed_at >= :start and o.placed_at < :end
                         group by o.fulfillment_branch_id, b.name_uz, b.name_ru, o.currency_code, o.fulfillment_method
                         order by orders desc, o.fulfillment_branch_id, o.currency_code, o.fulfillment_method limit :limit
                         """));
@@ -179,7 +185,7 @@ final class StatisticsQueries {
                        coalesce(sum(grand_total) filter (where paid_at is not null and status <> 'CANCELLED'), 0) marked_paid_non_cancelled_total,
                        coalesce(sum(grand_total) filter (where status in ('DELIVERED', 'PICKED_UP')), 0) completed_total,
                        avg(grand_total) average_placed_total
-                from orders where placed_at >= :start and placed_at < :end
+                from orders where reviewer_test_order is false and placed_at >= :start and placed_at < :end
                 group by currency_code order by currency_code
                 """);
     }
@@ -190,7 +196,7 @@ final class StatisticsQueries {
                     select cast(:fromDate as date) + generate_series(0, cast(:toDate as date) - cast(:fromDate as date)) as day
                 ), events as (
                     select cast(placed_at at time zone :zone as date) as day, 'orders' metric
-                    from orders where placed_at >= :start and placed_at < :end
+                    from orders where reviewer_test_order is false and placed_at >= :start and placed_at < :end
                     union all
                     select cast(created_at at time zone :zone as date), 'registrations'
                     from users where created_at >= :start and created_at < :end
@@ -199,7 +205,7 @@ final class StatisticsQueries {
                     from product_comments where created_at >= :start and created_at < :end
                     union all
                     select cast(paid_at at time zone :zone as date), 'payments_marked'
-                    from orders where paid_at >= :start and paid_at < :end
+                    from orders where reviewer_test_order is false and paid_at >= :start and paid_at < :end
                 ), counts as (
                     select day, count(*) filter (where metric = 'orders') orders,
                            count(*) filter (where metric = 'registrations') registrations,

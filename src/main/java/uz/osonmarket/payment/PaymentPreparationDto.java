@@ -12,7 +12,7 @@ public final class PaymentPreparationDto {
 
     public record Cash(BigDecimal amount) {}
 
-    public record Prepare(@NotNull UUID cardId, BigDecimal amount) {}
+    public record Prepare(UUID cardId, BigDecimal amount) {}
 
     public record Balance(String currency,
                           @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal total,

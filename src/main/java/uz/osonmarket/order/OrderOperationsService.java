@@ -63,6 +63,7 @@ public class OrderOperationsService {
     @Transactional
     public AdminDetail change(UUID id, AdminOrderController.StatusRequest request, UUID actorId, Locale locale) {
         var order = orders.findForUpdate(id).orElseThrow(OrderOperationsService::notFound);
+        rejectReviewerTestOrder(order);
         var target = request.status();
         String reason = request.reason() == null ? null : request.reason().strip();
         if (target.name().equals(order.status)) {
@@ -215,7 +216,7 @@ public class OrderOperationsService {
             notification.reason = target == OrderStatus.CANCELLED || target == OrderStatus.DELIVERY_FAILED ? reason : null;
             notifications.save(notification);
             events.publishEvent(new OrderStatusEvent(notification.userId, notification.id, order.id, target, now));
-            if (order.user.getEmail() != null && order.user.getEmailVerifiedAt() != null) {
+            if (!order.reviewerTestOrder && order.user.getEmail() != null && order.user.getEmailVerifiedAt() != null) {
                 var email = new OrderStatusEmail();
                 email.recipient = order.user.getEmail();
                 email.language = order.user.getPreferredLanguage() == null ? "uz" : order.user.getPreferredLanguage().getCode();
@@ -231,6 +232,7 @@ public class OrderOperationsService {
     @Transactional
     public AdminDetail fulfillment(UUID id, AdminOrderController.FulfillmentRequest request, Locale locale) {
         var order = orders.findForUpdate(id).orElseThrow(OrderOperationsService::notFound);
+        rejectReviewerTestOrder(order);
         checkExpected(order, request.expectedStatus());
         if (order.paidAt != null || !List.of("PENDING", "NEW_UNPAID", "CONFIRMED").contains(order.status)) {
             throw new AuthException(HttpStatus.CONFLICT, "order.fulfillment.locked");
@@ -281,6 +283,12 @@ public class OrderOperationsService {
     private static void checkExpected(CustomerOrder order, OrderStatus expected) {
         if (!expected.name().equals(order.status)) {
             throw new AuthException(HttpStatus.CONFLICT, "order.status.changed");
+        }
+    }
+
+    private static void rejectReviewerTestOrder(CustomerOrder order) {
+        if (order.reviewerTestOrder) {
+            throw new AuthException(HttpStatus.CONFLICT, "order.reviewerTest.simulationOnly");
         }
     }
 

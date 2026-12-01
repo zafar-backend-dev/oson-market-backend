@@ -17,7 +17,8 @@ interface CustomerOrderRepository extends JpaRepository<CustomerOrder, UUID> {
 
     @Query("""
             select o from CustomerOrder o
-            where (:status is null or o.status = :status)
+            where o.reviewerTestOrder = false
+              and (:status is null or o.status = :status)
               and (:number is null or upper(o.orderNumber) = :number)
             """)
     Page<CustomerOrder> findForAdmin(@Param("status") String status, @Param("number") String number, Pageable pageable);

@@ -164,7 +164,7 @@ public class AdminBankCardService {
         boolean validLength = switch (method) {
             case VISA -> digits.length() == 13 || digits.length() == 16 || digits.length() == 19;
             case MASTERCARD, HUMO, UZCARD -> digits.length() == 16;
-            case CASH -> false;
+            case CASH, TEST -> false;
         };
         if (!validLength || !digits.matches("[0-9]+") || !validChecksum(digits)) {
             throw new AuthException(HttpStatus.BAD_REQUEST, "payment.card.number.invalid");

@@ -195,7 +195,7 @@ public class AdminPaymentReviewService {
                 SELECT o.id, o.grand_total, o.currency_code, o.status, o.paid_at IS NOT NULL AS paid,
                        EXISTS (SELECT 1 FROM payments c WHERE c.order_id = o.id AND c.payment_method_code = 'CASH') AS cash
                 FROM orders o JOIN payments p ON p.order_id = o.id
-                WHERE p.id = ? AND p.submitted_at IS NOT NULL
+                WHERE p.id = ? AND p.submitted_at IS NOT NULL AND o.reviewer_test_order IS FALSE
                 """;
         return jdbc.query(lock ? sql + " FOR UPDATE OF o" : sql, (rs, row) ->
                 new PaymentPreparationService.Order(rs.getObject("id", UUID.class), rs.getBigDecimal("grand_total"),

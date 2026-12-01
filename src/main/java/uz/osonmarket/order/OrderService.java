@@ -84,6 +84,7 @@ public class OrderService {
             throw failure(HttpStatus.BAD_REQUEST, "order.fulfillment.required");
         }
         order.user = customer;
+        order.reviewerTestOrder = customer.isReviewerTestAccount();
         order.requestId = input.requestId();
         order.requestedFulfillment = fulfillmentKey;
         order.orderNumber = "OM-" + UUID.randomUUID();
@@ -132,7 +133,7 @@ public class OrderService {
         operations.chatOrder(order, OrderStatus.NEW_UNPAID, true, null, order.placedAt);
         operations.notifyStatus(order, OrderStatus.NEW_UNPAID, null, order.placedAt);
         OrderView view = view(order, language);
-        notifications.enqueue(view);
+        if (!order.reviewerTestOrder) notifications.enqueue(view);
         return new Result(view, true);
     }
 

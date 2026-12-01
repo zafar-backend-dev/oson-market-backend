@@ -49,6 +49,10 @@ public class User {
     @Column(name = "credential_version", nullable = false)
     private Integer credentialVersion = 0;
 
+    @org.hibernate.annotations.ColumnDefault("false")
+    @Column(name = "reviewer_test_account", nullable = false)
+    private boolean reviewerTestAccount;
+
     public UUID getId() {
         return id;
     }
@@ -143,5 +147,13 @@ public class User {
 
     public void setCredentialVersion(Integer credentialVersion) {
         this.credentialVersion = credentialVersion;
+    }
+
+    public boolean isReviewerTestAccount() {
+        return reviewerTestAccount;
+    }
+
+    public void setReviewerTestAccount(boolean reviewerTestAccount) {
+        this.reviewerTestAccount = reviewerTestAccount;
     }
 }

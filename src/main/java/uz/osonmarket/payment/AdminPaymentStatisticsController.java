@@ -34,7 +34,7 @@ public class AdminPaymentStatisticsController {
                     JOIN orders o ON o.id = p.order_id
                     JOIN payment_ledger_entries ledger ON ledger.id = t.id
                     CROSS JOIN bounds b
-                    WHERE t.recorded_at >= b.start_at AND t.recorded_at < b.end_at
+                    WHERE o.reviewer_test_order IS FALSE AND t.recorded_at >= b.start_at AND t.recorded_at < b.end_at
                     UNION ALL
                     SELECT p.currency, p.payment_method_code,
                            (activity.at AT TIME ZONE 'Asia/Tashkent')::date,
@@ -45,7 +45,7 @@ public class AdminPaymentStatisticsController {
                     FROM payments p JOIN orders o ON o.id = p.order_id CROSS JOIN bounds b
                     CROSS JOIN LATERAL (SELECT CASE WHEN p.status = 'REJECTED' THEN p.reviewed_at ELSE p.submitted_at END) activity(at)
                     WHERE p.status IN ('SUBMITTED','UNDER_REVIEW','REJECTED')
-                      AND activity.at >= b.start_at AND activity.at < b.end_at
+                      AND o.reviewer_test_order IS FALSE AND activity.at >= b.start_at AND activity.at < b.end_at
                 )
                 """;
     private final JdbcTemplate db;

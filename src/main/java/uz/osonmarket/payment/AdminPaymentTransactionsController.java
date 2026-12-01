@@ -106,7 +106,7 @@ public class AdminPaymentTransactionsController {
                 """ + (ledger
                 ? " JOIN payment_transactions t ON t.payment_id = p.id"
                 : " LEFT JOIN payment_transactions t ON t.payment_id = p.id AND t.kind = 'PAYMENT_CAPTURE'");
-        var where = new StringBuilder(" WHERE TRUE");
+        var where = new StringBuilder(" WHERE o.reviewer_test_order IS FALSE");
         var parameters = new MapSqlParameterSource();
         if (q != null && !q.isBlank()) {
             where.append(" AND (strpos(lower(p.id::text), lower(:q)) > 0"

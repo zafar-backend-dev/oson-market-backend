@@ -111,7 +111,7 @@ public class PasswordAuthService {
     }
 
     @Transactional
-    public UUID signIn(String login, String password, Locale locale) {
+    public SignInResult signIn(String login, String password, Locale locale) {
         validatePasswordLength(password);
         String identifier = normalize(login);
         User user = (identifier.contains("@") ? users.findByEmail(identifier) : users.findByUsername(identifier))
@@ -120,7 +120,16 @@ public class PasswordAuthService {
         if (!validPassword || !active(user) || ledger.contains(user.getId())) {
             throw new AuthException(HttpStatus.UNAUTHORIZED, "auth.credentials");
         }
-        return issue(user.getEmail(), SIGN_IN, user, null, locale);
+        if (user.isReviewerTestAccount() && "USER".equals(user.getRole()) && user.getEmailVerifiedAt() != null
+                && java.util.Set.of("osonmarket.reviewer@gmail.com", "osonmarket.delete.test@gmail.com")
+                        .contains(normalize(user.getEmail()))) {
+            return new SignInResult(null, tokens.issue(user, false));
+        }
+        return new SignInResult(issue(user.getEmail(), SIGN_IN, user, null, locale), null);
+    }
+
+    public record SignInResult(UUID challengeId, AccessTokens.Token token) {
+        public boolean requiresCode() { return challengeId != null; }
     }
 
     @Transactional

@@ -27,12 +27,17 @@ public class AccessTokens {
                 .claim("ver", user.getCredentialVersion()).claim("sid", sessionId.toString()).build();
         String value = encoder.encode(JwtEncoderParameters.from(
                 JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
-        return new Token(value, "Bearer", ttl);
+        return new Token(value, "Bearer", ttl, null, user.isReviewerTestAccount());
     }
 
-    public record Token(String accessToken, String tokenType, long expiresIn, @JsonIgnore String refreshSecret) {
+    public record Token(String accessToken, String tokenType, long expiresIn, @JsonIgnore String refreshSecret,
+                        boolean reviewerTestMode) {
         public Token(String accessToken, String tokenType, long expiresIn) {
-            this(accessToken, tokenType, expiresIn, null);
+            this(accessToken, tokenType, expiresIn, null, false);
+        }
+
+        public Token(String accessToken, String tokenType, long expiresIn, String refreshSecret) {
+            this(accessToken, tokenType, expiresIn, refreshSecret, false);
         }
     }
 }

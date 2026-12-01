@@ -193,7 +193,7 @@ public class ProfileService {
                 && profile.getAvatarMedia().getStorageKey() != null
                 && profile.getAvatarMedia().getStorageKey().startsWith("profile/");
         return new View(user.getId(), user.getUsername(), user.getEmail(), user.getRole(),
-                language == null ? "uz" : language.getCode(),
+                language == null ? "uz" : language.getCode(), user.isReviewerTestAccount(),
                 profile == null ? null : profile.getFirstName(), profile == null ? null : profile.getLastName(),
                 profile == null ? null : profile.getPhone(), hasAvatar ? AVATAR_PATH : null,
                 user.getEmailVerifiedAt(), user.getCreatedAt(), user.getUpdatedAt());
@@ -204,6 +204,7 @@ public class ProfileService {
     }
 
     public record View(UUID id, String username, String email, String role, String language,
+                       boolean reviewerTestAccount,
                        String firstName, String lastName, String phone, String avatarUrl,
                        Instant emailVerifiedAt, Instant createdAt, Instant updatedAt) {}
 }

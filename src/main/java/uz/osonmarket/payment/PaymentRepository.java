@@ -19,6 +19,10 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     List<Payment> findTop20ByOrderTerms_OrderIdAndStatusAndBankCardIsNotNullOrderByPreparedAtDescIdDesc(
             UUID orderId, PaymentStatus status);
 
+    @EntityGraph(attributePaths = "bankCard")
+    List<Payment> findTop20ByOrderTerms_OrderIdAndStatusOrderByPreparedAtDescIdDesc(
+            UUID orderId, PaymentStatus status);
+
     @EntityGraph(attributePaths = "orderTerms")
     @Query("""
             select p from Payment p where p.status in :statuses and p.submittedAt is not null
