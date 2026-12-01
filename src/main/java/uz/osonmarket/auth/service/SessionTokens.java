@@ -21,19 +21,21 @@ public class SessionTokens {
     private final SecureRandom random = new SecureRandom();
     private final EntityManager em;
     private final AccessTokens access;
+    private final AccountSecurityNotices notices;
     private final long ttl;
     private final uz.osonmarket.recovery.DeletionLedger ledger;
 
     public SessionTokens(EntityManager em, AccessTokens access, @Value("${jwt.refresh-ttl-seconds}") long ttl,
-                         uz.osonmarket.recovery.DeletionLedger ledger) {
+                         uz.osonmarket.recovery.DeletionLedger ledger, AccountSecurityNotices notices) {
         this.em = em;
         this.access = access;
+        this.notices = notices;
         this.ttl = ttl;
         this.ledger = ledger;
     }
 
     @Transactional
-    public AccessTokens.Token issue(User user) {
+    public AccessTokens.Token issue(User user, boolean registration) {
         if (ledger.contains(user.getId())) throw new AuthException(HttpStatus.UNAUTHORIZED, "auth.session.expired");
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
@@ -44,6 +46,10 @@ public class SessionTokens {
         stored.setExpiresAt(Instant.now().plusSeconds(ttl));
         em.persist(stored);
         var token = access.issue(user, stored.getId());
+        if ("USER".equals(user.getRole())) {
+            if (registration) em.flush();
+            notices.send(user.getId(), registration ? AccountSecurityNotices.Event.SIGN_UP : AccountSecurityNotices.Event.SIGN_IN);
+        }
         return new AccessTokens.Token(token.accessToken(), token.tokenType(), token.expiresIn(), secret);
     }
 

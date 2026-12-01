@@ -80,6 +80,7 @@ public class PasswordAuthService {
     private final PasswordEncoder passwords;
     private final AuthProperties settings;
     private final SessionTokens tokens;
+    private final AccountSecurityNotices notices;
     private final SecureRandom random = new SecureRandom();
     private final String dummyHash;
 
@@ -89,7 +90,7 @@ public class PasswordAuthService {
                                uz.osonmarket.auth.mail.DeletionCodeDelivery deletionDelivery,
                                org.springframework.jdbc.core.JdbcTemplate db, org.springframework.context.ApplicationEventPublisher events,
                                uz.osonmarket.order.OrderOperationsService orderOperations,
-                               uz.osonmarket.recovery.DeletionLedger ledger) {
+                               uz.osonmarket.recovery.DeletionLedger ledger, AccountSecurityNotices notices) {
         this.db = db;
         this.ledger = ledger;
         this.events = events;
@@ -105,6 +106,7 @@ public class PasswordAuthService {
         this.passwords = passwords;
         this.settings = settings;
         this.tokens = tokens;
+        this.notices = notices;
         this.dummyHash = passwords.encode(UUID.randomUUID().toString());
     }
 
@@ -144,7 +146,7 @@ public class PasswordAuthService {
         AuthVerificationCode challenge = verify(id, code, SIGN_IN);
         User user = currentUser(challenge);
         consume(challenge);
-        return tokens.issue(user);
+        return tokens.issue(user, false);
     }
 
     @Transactional(noRollbackFor = AuthException.class)
@@ -161,7 +163,7 @@ public class PasswordAuthService {
                 challenge.getPendingPasswordHash(), null, challenge.getPendingFirstName(),
                 challenge.getPendingLastName(), AuthMessages.language(locale), "USER");
         consume(challenge);
-        return tokens.issue(user);
+        return tokens.issue(user, true);
     }
 
     @Transactional(noRollbackFor = AuthException.class)
@@ -170,6 +172,7 @@ public class PasswordAuthService {
         AuthVerificationCode challenge = verify(id, code, RESET);
         User user = currentUser(challenge);
         user.setPasswordHash(passwords.encode(newPassword));
+        notices.send(user.getId(), AccountSecurityNotices.Event.PASSWORD_RESET);
         credentials.revoke(user);
         consume(challenge);
     }
@@ -204,6 +207,7 @@ public class PasswordAuthService {
         }
         Instant now = Instant.now();
         user.setEmail(challenge.getEmail());
+        notices.send(user.getId(), AccountSecurityNotices.Event.EMAIL_CHANGED);
         user.setEmailVerifiedAt(now);
         credentials.revoke(user);
         consume(challenge);

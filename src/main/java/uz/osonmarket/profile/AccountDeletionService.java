@@ -61,6 +61,7 @@ public class AccountDeletionService {
                 continue;
             }
             orderOperations.cancelDetachedUnpaidForDeletion(orderId);
+            purgeUnneededPaymentProofs(orderId);
             boolean terminal = terminalOrder(orderId);
             if (terminal) removeDeliveryAddress(orderId);
             if (terminal && financiallySettled(orderId)) {
@@ -88,6 +89,12 @@ public class AccountDeletionService {
 
     private void eraseAccount(UUID accountId, String email) {
         db.queryForList("SELECT id FROM orders WHERE user_id = ? ORDER BY id FOR UPDATE", UUID.class, accountId);
+        if (paymentPrivacyAvailable()) {
+            db.update("""
+                    UPDATE payment_status_history SET actor_user_id = NULL
+                    WHERE actor_role = 'USER' AND actor_user_id = ?
+                    """, accountId);
+        }
         db.update("""
                 INSERT INTO account_deletion_orders (order_id, account_id)
                 SELECT id, ? FROM orders WHERE user_id = ? ON CONFLICT (order_id) DO NOTHING
@@ -149,7 +156,7 @@ public class AccountDeletionService {
     }
 
     private boolean financiallySettled(UUID orderId) {
-        return !unsettled("payments", "'PAID', 'SUCCESS', 'SUCCEEDED', 'CAPTURED', 'COMPLETED', 'FAILED', 'CANCELLED', 'PARTIALLY_REFUNDED', 'REFUNDED'", orderId)
+        return !unsettled("payments", "'DRAFT', 'APPROVED', 'REJECTED', 'PAID', 'SUCCESS', 'SUCCEEDED', 'CAPTURED', 'COMPLETED', 'FAILED', 'CANCELLED', 'PARTIALLY_REFUNDED', 'REFUNDED'", orderId)
                 && !unsettled("order_returns", "'COMPLETED', 'REFUNDED', 'REJECTED', 'CANCELLED'", orderId)
                 && !hasActiveRefund(orderId);
     }
@@ -191,6 +198,20 @@ public class AccountDeletionService {
 
     private boolean exists(String table) {
         return Boolean.TRUE.equals(db.queryForObject("SELECT to_regclass(?) IS NOT NULL", Boolean.class, table));
+    }
+
+    private boolean paymentPrivacyAvailable() {
+        return Boolean.TRUE.equals(db.queryForObject(
+                "SELECT to_regprocedure('public.guard_payment_history_anonymization()') IS NOT NULL", Boolean.class));
+    }
+
+    private void purgeUnneededPaymentProofs(UUID orderId) {
+        if (!paymentPrivacyAvailable()) return;
+        db.update("""
+                UPDATE payment_proofs proof SET encrypted_content = NULL, purged_at = now()
+                FROM payments p WHERE p.id = proof.payment_id AND p.order_id = ?
+                    AND p.status NOT IN ('SUBMITTED', 'UNDER_REVIEW') AND proof.encrypted_content IS NOT NULL
+                """, orderId);
     }
 
     private void optional(String table, String sql, UUID accountId) {

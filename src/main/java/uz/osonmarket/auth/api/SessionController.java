@@ -3,6 +3,10 @@ package uz.osonmarket.auth.api;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtException;
+import uz.osonmarket.auth.service.AccountSecurityNotices;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
@@ -14,16 +18,21 @@ import uz.osonmarket.auth.service.SessionTokens;
 public class SessionController {
     static final String COOKIE = "oson_refresh";
     private final SessionTokens sessions;
+    private final JwtDecoder accessTokens;
+    private final AccountSecurityNotices notices;
     private final long ttl;
     private final String origin;
     private final String localOrigin;
     private final List<String> mobileOrigins;
 
-    public SessionController(SessionTokens sessions, @Value("${jwt.refresh-ttl-seconds}") long ttl,
+    public SessionController(SessionTokens sessions, JwtDecoder accessTokens, AccountSecurityNotices notices,
+                             @Value("${jwt.refresh-ttl-seconds}") long ttl,
                              @Value("${app.cors-origin}") String origin,
                              @Value("${app.local-frontend-origin}") String localOrigin,
                              @Value("${app.mobile-frontend-origins}") List<String> mobileOrigins) {
         this.sessions = sessions;
+        this.accessTokens = accessTokens;
+        this.notices = notices;
         this.ttl = ttl;
         this.origin = origin;
         this.localOrigin = localOrigin;
@@ -48,7 +57,19 @@ public class SessionController {
 
     void attach(ResponseEntity.BodyBuilder response, AccessTokens.Token token, HttpServletRequest request) {
         if (token.refreshSecret() != null) {
+            rememberDevice(request.getHeader("X-Oson-Installation"), token.accessToken());
             response.header(HttpHeaders.SET_COOKIE, cookie(token.refreshSecret(), ttl, request).toString());
+        }
+    }
+
+    private void rememberDevice(String installation, String token) {
+        if (installation == null || installation.length() != 36) return;
+        try {
+            UUID device = UUID.fromString(installation);
+            UUID owner = UUID.fromString(accessTokens.decode(token).getSubject());
+            notices.rememberDevice(owner, device);
+        } catch (IllegalArgumentException | JwtException ignored) {
+            // Invalid optional installation identifiers and revoked sessions are ignored.
         }
     }
 

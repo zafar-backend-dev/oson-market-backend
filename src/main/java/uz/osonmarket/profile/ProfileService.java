@@ -1,6 +1,7 @@
 package uz.osonmarket.profile;
 
 import jakarta.persistence.EntityManager;
+import uz.osonmarket.auth.service.AccountSecurityNotices;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Locale;
@@ -27,13 +28,15 @@ public class ProfileService {
     private final AuthLocks locks;
     private final PasswordEncoder passwords;
     private final CredentialRevocation credentials;
+    private final AccountSecurityNotices notices;
 
-    ProfileService(EntityManager em, UserRepository users, AuthLocks locks, PasswordEncoder passwords, CredentialRevocation credentials) {
+    ProfileService(EntityManager em, UserRepository users, AuthLocks locks, PasswordEncoder passwords, CredentialRevocation credentials, AccountSecurityNotices notices) {
         this.em = em;
         this.users = users;
         this.locks = locks;
         this.passwords = passwords;
         this.credentials = credentials;
+        this.notices = notices;
     }
 
     @Transactional(readOnly = true)
@@ -47,7 +50,11 @@ public class ProfileService {
         UserProfile profile = profile(user);
         profile.setFirstName(clean(input.firstName()));
         profile.setLastName(clean(input.lastName()));
-        profile.setPhone(clean(input.phone()));
+        String phone = clean(input.phone());
+        if (!java.util.Objects.equals(profile.getPhone(), phone)) {
+            profile.setPhone(phone);
+            notices.send(id, AccountSecurityNotices.Event.PHONE_CHANGED);
+        }
         user.setUpdatedAt(Instant.now());
         return view(user, profile);
     }
@@ -86,6 +93,7 @@ public class ProfileService {
         }
         user.setPasswordHash(passwords.encode(input.newPassword()));
         credentials.revoke(user);
+        notices.send(id, AccountSecurityNotices.Event.PASSWORD_CHANGED);
     }
 
     @Transactional(readOnly = true)

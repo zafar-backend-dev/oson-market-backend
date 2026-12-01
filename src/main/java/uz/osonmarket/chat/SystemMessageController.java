@@ -26,6 +26,14 @@ public class SystemMessageController {
         return messages.list(UUID.fromString(jwt.getSubject()), before, "ru".equals(locale.getLanguage()));
     }
 
+    @GetMapping("/api/profile/system-messages/{id}/target")
+    public org.springframework.http.ResponseEntity<Map<String,String>> target(@AuthenticationPrincipal Jwt jwt,
+                                                                                @PathVariable @Positive long id) {
+        String path = messages.target(UUID.fromString(jwt.getSubject()), id);
+        return path == null ? org.springframework.http.ResponseEntity.notFound().build()
+                : org.springframework.http.ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                        .body(Map.of("path", path));
+    }
     @GetMapping("/api/profile/system-messages/unread")
     public Map<String, Long> unread(@AuthenticationPrincipal Jwt jwt) {
         return Map.of("count", messages.unread(UUID.fromString(jwt.getSubject())));

@@ -1,5 +1,7 @@
 package uz.osonmarket.order;
 
+import uz.osonmarket.chat.OrderChatNotices;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -26,11 +28,15 @@ public class OrderOperationsService {
     private final BranchService branches;
     private final OrderStatusEmailRepository emails;
     private final ApplicationEventPublisher events;
+    private final OrderChatNotices chat;
+    private final OrderPaymentSummaries paymentSummaries;
 
     OrderOperationsService(CustomerOrderRepository orders, OrderNotificationRepository notifications,
                            MessageSource messages, OrderStatusHistoryRepository history, BranchService branches,
-                           OrderStatusEmailRepository emails, ApplicationEventPublisher events, jakarta.persistence.EntityManager em) {
+                           OrderStatusEmailRepository emails, ApplicationEventPublisher events, jakarta.persistence.EntityManager em, OrderChatNotices chat, OrderPaymentSummaries paymentSummaries) {
         this.em = em;
+        this.chat = chat;
+        this.paymentSummaries = paymentSummaries;
         this.orders = orders;
         this.notifications = notifications;
         this.messages = messages;
@@ -66,15 +72,55 @@ public class OrderOperationsService {
             return detail(order, locale);
         }
         checkExpected(order, request.expectedStatus());
-        if (!OrderStatus.next(order.status, order.fulfillmentMethod).contains(target)) {
+        if (target == OrderStatus.NEW_PAID) {
+            throw new AuthException(HttpStatus.CONFLICT, "payment.review.required");
+        }
+        if (!allowedActions(order).contains(target)) {
             throw new AuthException(HttpStatus.CONFLICT, "order.status.transition");
         }
-        if ((target == OrderStatus.CANCELLED || target == OrderStatus.DELIVERY_FAILED || target == OrderStatus.NEW_PAID)
+        if ((target == OrderStatus.CANCELLED || target == OrderStatus.DELIVERY_FAILED)
                 && (reason == null || reason.isBlank())) {
             throw new AuthException(HttpStatus.BAD_REQUEST, "order.status.reason.required");
         }
         recordStatus(order, target, actorId, reason);
         return detail(order, locale);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordCapturedPayment(UUID orderId, UUID actorId, boolean cash) {
+        var order = orders.findForUpdate(orderId).orElseThrow(OrderOperationsService::notFound);
+        if (order.paidAt != null || !OrderStatus.awaitsPayment(order.status)) {
+            throw new AuthException(HttpStatus.CONFLICT, "payment.review.order");
+        }
+        if (List.of("PENDING", "NEW_UNPAID").contains(order.status)) {
+            recordStatus(order, OrderStatus.NEW_PAID, actorId, cash ? "CASH_PAYMENT_CAPTURED" : "BANK_PAYMENT_CAPTURED");
+        } else {
+            order.paidAt = Instant.now();
+        }
+        em.flush();
+    }
+
+    private List<OrderStatus> allowedActions(CustomerOrder order) {
+        var next = OrderStatus.next(order.status, order.fulfillmentMethod);
+        if (order.paidAt != null || !OrderStatus.awaitsPayment(order.status)) return next;
+        if (List.of("PENDING", "NEW_UNPAID").contains(order.status)) {
+            boolean available = Boolean.TRUE.equals(em.createNativeQuery("SELECT to_regclass('payments') IS NOT NULL").getSingleResult());
+            if (available && Boolean.TRUE.equals(em.createNativeQuery("""
+                    SELECT EXISTS (SELECT 1 FROM payments WHERE order_id = :id AND payment_method_code = 'CASH'
+                        AND status IN ('SUBMITTED','UNDER_REVIEW'))
+                    """).setParameter("id", order.id).getSingleResult())) {
+                return List.of(OrderStatus.PROCESSING, OrderStatus.CANCELLED);
+            }
+            return List.of(OrderStatus.CANCELLED);
+        }
+        if (!next.contains(OrderStatus.PICKED_UP) && !next.contains(OrderStatus.DELIVERED)) return next;
+        boolean paymentsAvailable = Boolean.TRUE.equals(em.createNativeQuery("SELECT to_regclass('payments') IS NOT NULL").getSingleResult());
+        boolean cashFulfillment = paymentsAvailable && Boolean.TRUE.equals(em.createNativeQuery("""
+                SELECT EXISTS (SELECT 1 FROM payments WHERE order_id = :id AND payment_method_code = 'CASH')
+                """).setParameter("id", order.id).getSingleResult());
+        return cashFulfillment
+                ? next.stream().filter(action -> action != OrderStatus.PICKED_UP && action != OrderStatus.DELIVERED).toList()
+                : next;
     }
 
     @Transactional
@@ -92,16 +138,26 @@ public class OrderOperationsService {
     }
 
     private void cancelIfUnpaid(CustomerOrder order) {
+        if (hasCapturedPayment(order.id)) return;
         if (Boolean.TRUE.equals(em.createNativeQuery("SELECT retention_hold FROM orders WHERE id = :id")
                 .setParameter("id", order.id).getSingleResult())) return;
         boolean hasPayments = Boolean.TRUE.equals(em.createNativeQuery(
                 "SELECT to_regclass('payments') IS NOT NULL").getSingleResult());
         if (hasPayments && Boolean.TRUE.equals(em.createNativeQuery("""
-                SELECT EXISTS (SELECT 1 FROM payments WHERE order_id = :id
-                    AND COALESCE(upper(status::text), '') NOT IN ('FAILED', 'CANCELLED'))
+                SELECT EXISTS (SELECT 1 FROM payments WHERE order_id = :id AND payment_method_code <> 'CASH'
+                    AND COALESCE(upper(status::text), '') NOT IN ('DRAFT', 'FAILED', 'REJECTED', 'CANCELLED'))
                 """).setParameter("id", order.id).getSingleResult())) return;
         recordStatus(order, OrderStatus.CANCELLED, null, "Account deletion requested");
         em.flush();
+    }
+
+    boolean hasCapturedPayment(UUID orderId) {
+        boolean exists = Boolean.TRUE.equals(em.createNativeQuery(
+                "SELECT to_regprocedure('public.guard_payment_capture_limit()') IS NOT NULL").getSingleResult());
+        return exists && Boolean.TRUE.equals(em.createNativeQuery("""
+                SELECT EXISTS (SELECT 1 FROM payment_transactions t JOIN payments p ON p.id = t.payment_id
+                    WHERE p.order_id = :id AND t.kind = 'PAYMENT_CAPTURE')
+                """).setParameter("id", orderId).getSingleResult());
     }
 
     void recordStatus(CustomerOrder order, OrderStatus target, UUID actorId, String reason) {
@@ -114,10 +170,37 @@ public class OrderOperationsService {
         entry.note = reason;
         entry.createdAt = now;
         history.save(entry);
-        if (target == OrderStatus.CANCELLED) order.cancellationReason = reason;
+        if (target == OrderStatus.CANCELLED) {
+            order.cancellationReason = reason;
+            cancelPendingCash(order.id, actorId, now);
+        }
         if (target == OrderStatus.NEW_PAID) order.paidAt = now;
         order.status = target.name();
         notifyStatus(order, target, reason, now);
+        if (target != OrderStatus.NEW_PAID) chatOrder(order, target, false, reason, now);
+    }
+
+    private void cancelPendingCash(UUID orderId, UUID actor, Instant now) {
+        if (!Boolean.TRUE.equals(em.createNativeQuery("SELECT to_regclass('payments') IS NOT NULL").getSingleResult())) return;
+        em.createNativeQuery("""
+                WITH pending AS (
+                    SELECT id, status FROM payments WHERE order_id = :id AND payment_method_code = 'CASH'
+                    AND status IN ('SUBMITTED','UNDER_REVIEW')
+                ), cancelled AS (
+                    UPDATE payments p SET status = 'CANCELLED' FROM pending
+                    WHERE p.id = pending.id RETURNING p.id, pending.status
+                )
+                INSERT INTO payment_status_history(payment_id,old_status,new_status,actor_user_id,actor_role,reason_code,created_at)
+                SELECT id,status,'CANCELLED',:actor,
+                    CASE WHEN CAST(:actor AS uuid) IS NULL THEN 'SYSTEM' ELSE COALESCE((SELECT role::text FROM users WHERE id = :actor),'SYSTEM') END,
+                    'ORDER_CANCELLED',:at FROM cancelled
+                """).setParameter("id", orderId).setParameter("actor", actor).setParameter("at", now).executeUpdate();
+    }
+
+    void chatOrder(CustomerOrder order, OrderStatus status, boolean created, String reason, Instant at) {
+        if (order.user != null) {
+            chat.order(order.user.getId(), order.orderNumber, order.grandTotal, order.currency, status.name(), created, reason, at);
+        }
     }
 
     void notifyStatus(CustomerOrder order, OrderStatus target, String reason, Instant now) {
@@ -150,6 +233,13 @@ public class OrderOperationsService {
         var order = orders.findForUpdate(id).orElseThrow(OrderOperationsService::notFound);
         checkExpected(order, request.expectedStatus());
         if (order.paidAt != null || !List.of("PENDING", "NEW_UNPAID", "CONFIRMED").contains(order.status)) {
+            throw new AuthException(HttpStatus.CONFLICT, "order.fulfillment.locked");
+        }
+        boolean hasTermsTable = Boolean.TRUE.equals(em.createNativeQuery(
+                "SELECT to_regclass('order_payment_terms') IS NOT NULL").getSingleResult());
+        if (hasTermsTable && Boolean.TRUE.equals(em.createNativeQuery("""
+                SELECT EXISTS (SELECT 1 FROM order_payment_terms WHERE order_id = :id)
+                """).setParameter("id", id).getSingleResult())) {
             throw new AuthException(HttpStatus.CONFLICT, "order.fulfillment.locked");
         }
         applyFulfillment(order, request.method(), request.branchId(), request.deliveryAddress(), request.location());
@@ -231,8 +321,11 @@ public class OrderOperationsService {
     }
 
     private AdminDetail detail(CustomerOrder order, Locale locale) {
-        return new AdminDetail(OrderService.view(order, locale.getLanguage()),
-                OrderStatus.next(order.status, order.fulfillmentMethod), order.fulfillmentMethod,
+        boolean customerCanCancel = order.paidAt == null && List.of("PENDING", "NEW_UNPAID").contains(order.status)
+                && !hasCapturedPayment(order.id);
+        return new AdminDetail(OrderService.view(order, locale.getLanguage(), customerCanCancel,
+                paymentSummaries.load(List.of(order.id)).getOrDefault(order.id, OrderPaymentSummaries.Totals.NONE).forOrder(order), variant -> null),
+                allowedActions(order), order.fulfillmentMethod,
                 order.fulfillmentBranchId, order.deliveryAddress, order.deliveryLatitude, order.deliveryLongitude,
                 order.deliveryDistanceKm, order.deliveryPricePerKm, order.cancellationReason, order.paidAt,
                 history.findByOrderIdOrderByCreatedAtAscIdAsc(order.id).stream()
@@ -259,6 +352,6 @@ public class OrderOperationsService {
         events.publishEvent(new OrderChangedEvent(order.user == null ? null : order.user.getId(), order.id));
     }
 
-    record OrderChangedEvent(UUID owner, UUID orderId) {}
+    public record OrderChangedEvent(UUID owner, UUID orderId) {}
     record OrderStatusEvent(UUID owner, UUID notificationId, UUID orderId, OrderStatus status, Instant createdAt) {}
 }

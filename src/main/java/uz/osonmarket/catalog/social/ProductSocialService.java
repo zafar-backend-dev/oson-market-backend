@@ -27,6 +27,7 @@ public class ProductSocialService {
     private final JdbcTemplate db;
     private final AuthLocks locks;
     private final LegalTermsAcceptance terms;
+    private final SocialChatNotices notices;
     private final ProfileService profiles;
     private final CatalogTreeService catalog;
     private final ProductCommentRepository comments;
@@ -34,8 +35,9 @@ public class ProductSocialService {
     private final ProductCommentLikeRepository commentLikes;
 
     ProductSocialService(EntityManager em, CatalogTreeService catalog, ProductCommentRepository comments,
-                         ProductLikeRepository productLikes, ProductCommentLikeRepository commentLikes, ProfileService profiles, JdbcTemplate db, AuthLocks locks, LegalTermsAcceptance terms) {
+                         ProductLikeRepository productLikes, ProductCommentLikeRepository commentLikes, ProfileService profiles, JdbcTemplate db, AuthLocks locks, LegalTermsAcceptance terms, SocialChatNotices notices) {
         this.terms = terms;
+        this.notices = notices;
         this.em = em;
         this.db = db;
         this.locks = locks;
@@ -82,10 +84,23 @@ public class ProductSocialService {
                 }
             }
         }
+        if (parentId != null) {
+            locks.lock("reply:" + parentId + ":" + actor);
+            var recent = em.createQuery("""
+                    SELECT c FROM ProductComment c WHERE c.parent.id = :parent AND c.author.id = :author
+                    AND c.deletedAt IS NULL AND c.body = :body AND c.createdAt >= :since ORDER BY c.createdAt DESC
+                    """, ProductComment.class).setParameter("parent", parentId).setParameter("author", actor)
+                    .setParameter("body", body.strip()).setParameter("since", Instant.now().minusSeconds(15))
+                    .setMaxResults(1).getResultList();
+            if (!recent.isEmpty()) return view(recent.get(0), actor);
+        }
         comment.author = em.getReference(User.class, actor);
         comment.body = body.strip();
         comment.createdAt = Instant.now();
         comments.save(comment);
+        if (comment.parent != null && comment.parent.author != null && !actor.equals(comment.parent.author.getId())) {
+            notices.reply(comment.parent.author.getId(), productId, comment.id);
+        }
         return view(comment, actor);
     }
 
@@ -195,15 +210,16 @@ public class ProductSocialService {
         String insert = authorReport ? """
                 INSERT INTO product_user_reports (reporter_id, source_comment_id, reported_user_id, reason, details, created_at)
                 VALUES (?, ?, ?, ?, ?, statement_timestamp())
-                ON CONFLICT (reporter_id, reported_user_id) DO NOTHING
+                ON CONFLICT (reporter_id, reported_user_id) DO NOTHING RETURNING id
                 """ : """
                 INSERT INTO product_comment_reports (reporter_id, comment_id, reported_user_id, reason, details, created_at)
                 VALUES (?, ?, ?, ?, ?, statement_timestamp())
-                ON CONFLICT (reporter_id, comment_id) DO NOTHING
+                ON CONFLICT (reporter_id, comment_id) DO NOTHING RETURNING id
                 """;
-        int created = db.update(insert, reporter, commentId, author, reason.name(),
+        var created = db.queryForList(insert, Long.class, reporter, commentId, author, reason.name(),
                 note == null || note.isEmpty() ? null : note);
-        if (created == 0) throw duplicateReport(authorReport);
+        if (created.isEmpty()) throw duplicateReport(authorReport);
+        notices.report(reporter, productId, commentId, authorReport, created.get(0), "NEW");
     }
 
     @Transactional

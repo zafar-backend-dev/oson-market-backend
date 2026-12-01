@@ -28,10 +28,12 @@ public class OrderService {
     private final TelegramOrderQueue notifications;
     private final OrderOperationsService operations;
     private final OrderStatusHistoryRepository history;
+    private final OrderPaymentSummaries paymentSummaries;
 
     public OrderService(CustomerOrderRepository orders, EntityManager em, CatalogPrices prices,
                         CatalogTreeService catalog, AuthLocks locks, TelegramOrderQueue notifications,
-                        OrderOperationsService operations, OrderStatusHistoryRepository history) {
+                        OrderOperationsService operations, OrderStatusHistoryRepository history,
+                        OrderPaymentSummaries paymentSummaries) {
         this.orders = orders;
         this.em = em;
         this.prices = prices;
@@ -40,6 +42,7 @@ public class OrderService {
         this.notifications = notifications;
         this.operations = operations;
         this.history = history;
+        this.paymentSummaries = paymentSummaries;
     }
 
     @Transactional
@@ -126,6 +129,7 @@ public class OrderService {
         operations.applyFulfillment(order, fulfillment.method(), fulfillment.branchId(),
                 fulfillment.deliveryAddress(), fulfillment.location());
         orders.save(order);
+        operations.chatOrder(order, OrderStatus.NEW_UNPAID, true, null, order.placedAt);
         operations.notifyStatus(order, OrderStatus.NEW_UNPAID, null, order.placedAt);
         OrderView view = view(order, language);
         notifications.enqueue(view);
@@ -147,7 +151,10 @@ public class OrderService {
     public PagedModel<OrderView> list(UUID owner, Pageable pageable, String language) {
         var page = PageRequest.of(pageable.getPageNumber(), Math.min(100, pageable.getPageSize()),
                 Sort.by(Sort.Order.desc("placedAt"), Sort.Order.desc("id")));
-        return new PagedModel<>(orders.findByUserId(owner, page).map(order -> view(order, language)));
+        var result = orders.findByUserId(owner, page);
+        var summaries = paymentSummaries.load(result.getContent().stream().map(order -> order.id).toList());
+        return new PagedModel<>(result.map(order -> userView(order, language,
+                summaries.getOrDefault(order.id, OrderPaymentSummaries.Totals.NONE))));
     }
 
     @Transactional(readOnly = true)
@@ -202,8 +209,9 @@ public class OrderService {
         return orders.findOwnedForUpdate(id, owner).orElseThrow(() -> failure(HttpStatus.NOT_FOUND, "order.notFound"));
     }
 
-    private static boolean canCancel(CustomerOrder order) {
-        return order.paidAt == null && ("NEW_UNPAID".equals(order.status) || "PENDING".equals(order.status));
+    private boolean canCancel(CustomerOrder order) {
+        return order.paidAt == null && ("NEW_UNPAID".equals(order.status) || "PENDING".equals(order.status))
+                && !operations.hasCapturedPayment(order.id);
     }
 
     private static boolean canRate(CustomerOrder order) {
@@ -220,16 +228,30 @@ public class OrderService {
                 .setMaxResults(1).getResultList().stream().findFirst().orElse(product.getSlug());
     }
 
-    static OrderView view(CustomerOrder order, String language) {
+    private OrderView view(CustomerOrder order, String language) {
+        return userView(order, language, paymentSummaries.load(List.of(order.id))
+                .getOrDefault(order.id, OrderPaymentSummaries.Totals.NONE));
+    }
+
+    private OrderView userView(CustomerOrder order, String language, OrderPaymentSummaries.Totals totals) {
+        return view(order, language, canCancel(order), totals.forOrder(order), catalog::orderThumbnail);
+    }
+
+    static OrderView view(CustomerOrder order, String language, boolean canCancel) {
+        return view(order, language, canCancel, null, variant -> null);
+    }
+
+    static OrderView view(CustomerOrder order, String language, boolean canCancel,
+                                  OrderView.PaymentSummary payment, java.util.function.Function<ProductType, String> thumbnail) {
         return new OrderView(order.id, order.orderNumber, order.status, order.currency, order.phone, order.telegramAddress,
                 order.placedAt, order.subtotal, order.discountTotal, order.shippingTotal, order.grandTotal,
                 order.items.stream().map(item -> new OrderView.Item(item.variant == null ? null : item.variant.getId(),
                         item.skuSnapshot, "ru".equals(language) ? item.titleRuSnapshot : item.titleUzSnapshot,
                         "ru".equals(language) ? item.variantTitleRuSnapshot : item.variantTitleUzSnapshot,
-                        item.quantity, item.unitPrice, item.discountAmount, item.lineTotal)).toList(),
+                        item.quantity, item.unitPrice, item.discountAmount, item.lineTotal, thumbnail.apply(item.variant))).toList(),
                 order.fulfillmentMethod, order.fulfillmentBranchId, order.deliveryAddress, order.deliveryLatitude,
                 order.deliveryLongitude, order.deliveryDistanceKm, order.deliveryPricePerKm, order.cancellationReason,
-                order.paidAt, canCancel(order), canRate(order), order.serviceRating, order.serviceReview, order.ratedAt);
+                order.paidAt, canCancel, canRate(order), order.serviceRating, order.serviceReview, order.ratedAt, payment);
     }
 
     private AuthException failure(HttpStatus status, String code) {

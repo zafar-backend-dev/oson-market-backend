@@ -60,7 +60,7 @@ public class GoogleAuthService {
         locks.lock("username:" + username);
         User created = profiles.create(email, username, passwords.encode(UUID.randomUUID().toString()), subject,
                 identity.getGivenName(), identity.getFamilyName(), AuthMessages.language(locale), "USER");
-        return tokens.issue(created);
+        return tokens.issue(created, true);
     }
 
     private boolean authoritativeEmail(OidcUser identity, String email) {
@@ -73,6 +73,6 @@ public class GoogleAuthService {
             throw new AuthException(HttpStatus.FORBIDDEN, "auth.credentials");
         }
         profiles.ensureProfile(user, identity.getGivenName(), identity.getFamilyName());
-        return tokens.issue(user);
+        return tokens.issue(user, false);
     }
 }

@@ -60,6 +60,17 @@ public class CatalogTreeService {
         return new CatalogTree(roots, uncategorized);
     }
 
+    public String orderThumbnail(ProductType variant) {
+        if (variant == null || !isOrderable(variant)) return null;
+        return variant.getImages().stream()
+                .filter(image -> media.isStored(image.getMedia()))
+                .min(java.util.Comparator.comparing((ProductTypeImage image) -> !Boolean.TRUE.equals(image.getPrimaryImage()))
+                        .thenComparing(ProductTypeImage::getSortOrder, java.util.Comparator.nullsLast(Integer::compareTo))
+                        .thenComparing(ProductTypeImage::getId))
+                .map(image -> "/api/catalog/products/" + variant.getProduct().getId() + "/images/" + image.getId())
+                .orElse(null);
+    }
+
     public UUID productImageMediaId(UUID productId, UUID imageId) {
         var image = em.find(ProductTypeImage.class, imageId);
         var variant = image == null ? null : image.getProductType();

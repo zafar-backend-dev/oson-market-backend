@@ -31,6 +31,10 @@ public class SiteLogoController {
         this.images = images;
     }
 
+    public byte[] logoForDocuments() {
+        return logos.originalLogo();
+    }
+
     @GetMapping("/api/site/logo")
     public ResponseEntity<byte[]> logo(@RequestParam(required = false) String v,
                                        @RequestParam(defaultValue = "original") String size,
@@ -119,6 +123,12 @@ class SiteLogoService {
         if (request.checkNotModified(etag)) return new Asset(etag, cache, null);
         return new Asset(etag, cache, compact
                 ? variants.webp(mediaId, 384, () -> images.readMedia(logo.media)) : images.readMedia(logo.media));
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] originalLogo() {
+        var logo = em.find(SiteLogo.class, 1);
+        return logo == null ? null : images.readMedia(logo.media);
     }
 
     record Asset(String etag, CacheControl cache, byte[] bytes) {}

@@ -35,9 +35,11 @@ public class AdminModerationController {
     private final NamedParameterJdbcTemplate db;
 
     private final SystemMessages messages;
+    private final SocialChatNotices notices;
 
-    public AdminModerationController(NamedParameterJdbcTemplate db, SystemMessages messages) {
+    public AdminModerationController(NamedParameterJdbcTemplate db, SystemMessages messages, SocialChatNotices notices) {
         this.messages = messages;
+        this.notices = notices;
         this.db = db;
     }
 
@@ -93,18 +95,18 @@ public class AdminModerationController {
             throw new AuthException(HttpStatus.BAD_REQUEST, "request.invalid");
         }
         String table = kind == Kind.COMMENT ? "product_comment_reports" : "product_user_reports";
-        var previous = db.query("SELECT status, reporter_id FROM " + table + " WHERE id = :id FOR UPDATE",
-                Map.of("id", id), (r, n) -> new Review(r.getString(1), r.getObject(2, UUID.class)));
+        String source = kind == Kind.COMMENT ? "comment_id" : "source_comment_id";
+        var previous = db.query("SELECT r.status, r.reporter_id, c.product_id, c.id FROM " + table +
+                        " r LEFT JOIN product_comments c ON c.id = r." + source + " WHERE r.id = :id FOR UPDATE OF r",
+                Map.of("id", id), (r, n) -> new Review(r.getString(1), r.getObject(2, UUID.class), r.getObject(3, UUID.class), r.getObject(4, UUID.class)));
         if (previous.isEmpty()) throw new AuthException(HttpStatus.NOT_FOUND, "social.report.notFound");
         db.update("UPDATE " + table + " SET status = :status, decision_reason = :reason, decision_reason_ru = :ru WHERE id = :id",
                 new MapSqlParameterSource().addValue("status", input.status().name()).addValue("id", id)
                         .addValue("reason", input.reason().strip())
                         .addValue("ru", input.reasonRu() == null ? null : input.reasonRu().strip()));
-        if (finished && !previous.get(0).status().equals(input.status().name())) {
-            messages.send(previous.get(0).reporter(), new SystemMessages.Content(
-                    "Shikoyatingiz natijasi", "Результат рассмотрения жалобы",
-                    (resolved ? "Shikoyatingiz hal qilindi. Sabab: " : "Shikoyatingiz rad etildi. Sabab: ") + input.reason().strip(),
-                    (resolved ? "Жалоба рассмотрена. Причина: " : "Жалоба отклонена. Причина: ") + input.reasonRu().strip()));
+        var report = previous.get(0);
+        if (input.status() != Status.NEW && !report.status().equals(input.status().name())) {
+            notices.report(report.reporter(), report.product(), report.comment(), kind == Kind.USER, id, input.status().name());
         }
     }
 
@@ -139,7 +141,7 @@ public class AdminModerationController {
     }
 
     private record Removed(UUID author, String titleUz, String titleRu) {}
-    private record Review(String status, UUID reporter) {}
+    private record Review(String status, UUID reporter, UUID product, UUID comment) {}
     public record Removal(@NotBlank @Size(max = 1000) String reason, @NotBlank @Size(max = 1000) String reasonRu) {}
 
     public enum Kind { COMMENT, USER }
