@@ -50,6 +50,14 @@ public class RestoreGate extends OncePerRequestFilter implements ApplicationRunn
                     deletion.eraseIdentity(id);
                     deletion.advance(id);
                 }
+                if (Boolean.TRUE.equals(db.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM users WHERE id = ?
+                            AND (role IS DISTINCT FROM 'USER' OR status IS DISTINCT FROM 'DELETION_PENDING')
+                        )
+                        """, Boolean.class, id))) {
+                    throw new IllegalStateException("A ledger account is still present outside deletion processing");
+                }
             }
             // Restored sessions, including sessions for non-deleted accounts, require fresh login.
             transactions.executeWithoutResult(status -> {

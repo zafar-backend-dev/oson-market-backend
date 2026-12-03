@@ -57,7 +57,24 @@ if (( result == 0 )) && [[ ${OSON_RECOVERY_ENABLE_MAINTENANCE:-false} == true ]]
     reconciliation_required=true
     publish_status RECONCILIATION_REQUIRED
   elif (( result == 0 )); then
-    publish_status DATA_MATCHED
+    publish_status CHECKING_FINANCE
+    bash "$(dirname -- "$0")/recovery-check-finance.sh" "oson_restore_$job" \
+      > "$OSON_RECOVERY_STATE_DIR/$job/finance.log" 2>&1 || result=$?
+    if (( result == 3 )); then
+      reconciliation_required=true
+      publish_status FINANCIAL_REVIEW_REQUIRED
+    elif (( result == 0 )); then
+      publish_status DATA_MATCHED
+      if [[ ${OSON_RECOVERY_ENABLE_SWITCH:-false} == true ]]; then
+        switch_request="$OSON_RECOVERY_STATE_DIR/switch-request"
+        temporary=$(mktemp "$switch_request.XXXXXXXX")
+        printf '%s\n' "$job" > "$temporary"
+        sync -f -- "$temporary"
+        ln -T -- "$temporary" "$switch_request"
+        rm -- "$temporary"
+        sync -f -- "$OSON_RECOVERY_STATE_DIR"
+      fi
+    fi
   fi
 fi
 if (( result != 0 )) && [[ $reconciliation_required == false ]]; then

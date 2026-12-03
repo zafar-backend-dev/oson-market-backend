@@ -1,0 +1,14 @@
+[Unit]
+Description=Submit a validated candidate to the recovery operator
+
+[Service]
+Type=oneshot
+UMask=0077
+StateDirectory=osonmarket-recovery-control
+StateDirectoryMode=0700
+ExecStart=/bin/bash /opt/osonmarket/backup/recovery-submit-switch.sh
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/osonmarket-recovery
+ProtectHome=yes
+PrivateTmp=yes

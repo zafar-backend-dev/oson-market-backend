@@ -1,0 +1,17 @@
+[Unit]
+Description=Oson Market controlled recovery database switch (%i)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+UMask=0077
+StateDirectory=osonmarket-recovery-control
+StateDirectoryMode=0700
+EnvironmentFile=/etc/osonmarket/recovery-switch.env
+ExecStart=/bin/bash /opt/osonmarket/backup/recovery-switch.sh %i
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/osonmarket-recovery/status /var/lib/osonmarket-recovery-switch-status
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=infinity

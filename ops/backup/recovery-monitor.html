@@ -17,11 +17,19 @@ document.documentElement.lang = ru ? 'ru' : 'uz';
 document.querySelector('#title').textContent = t('Tiklash holati', 'Ход восстановления');
 const output = document.querySelector('#status');
 const labels = new Map([
+  ['VERIFYING_SWITCH', t('Bazani almashtirishdan oldingi tekshiruvlar bajarilmoqda.', 'Выполняются проверки перед переключением базы.')],
+  ['STARTING_CANDIDATE', t('Backend tiklangan baza bilan ishga tushirilmoqda.', 'Сервер запускается с восстановленной базой.')],
+  ['SWITCHED', t('Tiklangan baza ishga tushdi va tekshiruvdan o‘tdi.', 'Восстановленная база запущена и прошла проверку.')],
+  ['ROLLING_BACK', t('Avvalgi bazaga qaytilmoqda.', 'Выполняется возврат к прежней базе.')],
+  ['ROLLED_BACK', t('Avvalgi baza ishga tushdi va himoya tekshirildi.', 'Прежняя база запущена и прошла проверку защиты.')],
+  ['ROLLBACK_BLOCKED', t('Avvalgi bazaning xavfsizligi tasdiqlanmadi. Texnik xizmat davom etmoqda.', 'Безопасность прежней базы не подтверждена. Обслуживание продолжается.')],
   ['ACCEPTED', t('So‘rov qabul qilindi.', 'Запрос принят.')],
   ['MAINTENANCE', t('Do‘kon texnik xizmatga o‘tkazildi.', 'Магазин переведён в режим обслуживания.')],
   ['CHECKING_LEDGER', t('O‘chirilgan hisoblar himoyasi tekshirilmoqda.', 'Проверяется защита удалённых аккаунтов.')],
   ['LEDGER_CHECK_FAILED', t('O‘chirilgan hisoblar himoyasi tasdiqlanmadi. Tiklash to‘xtatildi.', 'Защиту удалённых аккаунтов подтвердить не удалось. Восстановление остановлено.')],
   ['COMPARING_DATA', t('Joriy va tiklangan baza ma’lumotlari solishtirilmoqda.', 'Сравниваются данные текущей и восстановленной баз.')],
+  ['CHECKING_FINANCE', t('Buyurtmalar va moliyaviy yozuvlar tekshirilmoqda.', 'Проверяются заказы и финансовые записи.')],
+  ['FINANCIAL_REVIEW_REQUIRED', t('Bazaga o‘tish to‘xtatildi. Buyurtma yoki moliyaviy yozuvlarni tekshirish kerak.', 'Переключение остановлено. Необходимо сверить заказы или финансовые записи.')],
   ['RECONCILIATION_REQUIRED', t('Bazalardagi ma’lumotlar farq qiladi. Farqlar tekshirilguncha do‘kon tiklangan bazaga o‘tmaydi.', 'Данные в базах различаются. Переключение отложено до проверки расхождений.')],
   ['DATA_MATCHED', t('Ma’lumotlar solishtirildi. Qolgan tekshiruvlar kutilmoqda.', 'Данные совпадают. Ожидаются остальные проверки.')],
   ['CREATING_SAFETY_BACKUP', t('Joriy bazaning ehtiyot nusxasi olinmoqda.', 'Создаётся резервная копия текущей базы.')],
@@ -32,7 +40,8 @@ const labels = new Map([
 ]);
 async function refresh() {
   try {
-    const response = await fetch('status/' + job, {cache: 'no-store'});
+    let response = await fetch('switch/' + job, {cache: 'no-store'});
+    if (response.status === 404) response = await fetch('status/' + job, {cache: 'no-store'});
     if (response.status === 404) {
       output.textContent = t('Holat hali mavjud emas. So‘rov navbatda bo‘lishi mumkin.', 'Статус ещё недоступен. Запрос может находиться в очереди.');
     } else {

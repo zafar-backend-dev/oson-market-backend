@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch validated Oson Market recovery candidates
+
+[Path]
+PathExists=/var/lib/osonmarket-recovery/switch-request
+
+[Install]
+WantedBy=multi-user.target

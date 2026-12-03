@@ -1,0 +1,17 @@
+[Unit]
+Description=Oson Market Java backend managed by recovery
+After=postgresql.service
+
+[Service]
+User=osonmarket
+Group=osonmarket
+WorkingDirectory=/opt/osonmarket/backend
+EnvironmentFile=/etc/osonmarket/recovery-java.env
+EnvironmentFile=/var/lib/osonmarket-recovery-control/backend.env
+Environment=SERVER_ADDRESS=127.0.0.1
+Environment=SPRING_JPA_HIBERNATE_DDL_AUTO=validate
+Environment=APP_RECOVERY_MAINTENANCE_MARKER=/var/lib/osonmarket-recovery/status/maintenance
+ExecStart=/usr/bin/java -jar /opt/osonmarket/backend/oson-market-backend-1.0.0.jar
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
