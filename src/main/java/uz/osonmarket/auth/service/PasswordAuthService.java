@@ -240,6 +240,87 @@ public class PasswordAuthService {
         issueDeletionLink(email, active(candidate) && "USER".equals(candidate.getRole()) ? candidate : null, locale);
     }
 
+
+    @Transactional(noRollbackFor = AuthException.class)
+    public String requestReviewerDeletionLink(UUID userId, String password) {
+        validatePasswordLength(password);
+        locks.lock("challenge:" + DELETION_LINK + ":osonmarket.delete.test@gmail.com");
+        User user = users.findForUpdate(userId).orElseThrow(this::unauthorized);
+
+        if (!active(user)
+                || !"USER".equals(user.getRole())
+                || !user.isReviewerTestAccount()
+                || !"osonmarket.delete.test@gmail.com".equals(normalize(user.getEmail()))
+                || ledger.contains(userId)
+                || user.getPasswordHash() == null) {
+            throw unauthorized();
+        }
+
+        String email = user.getEmail();
+        locks.lock("reviewer-deletion:" + email);
+        Instant now = Instant.now();
+        String attemptPurpose = "reviewer-delete-password";
+
+        var attempt = challenges
+                .findFirstByEmailAndPurposeAndIssuedAtIsNotNullOrderByIssuedAtDesc(
+                        email, attemptPurpose);
+
+        if (attempt.isPresent()
+                && attempt.get().getIssuedAt().plusSeconds(60).isAfter(now)) {
+            throw AuthException.cooldown(60);
+        }
+
+        var marker = new AuthVerificationCode();
+        marker.setEmail(email);
+        marker.setUser(user);
+        marker.setPurpose(attemptPurpose);
+        marker.setCodeHash(dummyHash);
+        marker.setAttempts(0);
+        marker.setIssuedAt(now);
+        marker.setExpiresAt(now.plusSeconds(60));
+        marker.setConsumedAt(now);
+        marker.setCredentialVersion(user.getCredentialVersion());
+        challenges.saveAndFlush(marker);
+
+        if (!passwords.matches(password, user.getPasswordHash())) {
+            throw unauthorized();
+        }
+
+
+        var prior = challenges
+                .findFirstByEmailAndPurposeAndIssuedAtIsNotNullOrderByIssuedAtDesc(
+                        email, DELETION_LINK);
+
+        if (prior.isPresent()) {
+            if (prior.get().getIssuedAt().plusSeconds(60).isAfter(now)) {
+                throw AuthException.cooldown(60);
+            }
+            challenges.findForUpdate(prior.get().getId())
+                    .filter(x -> x.getConsumedAt() == null)
+                    .ifPresent(this::consume);
+        }
+
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+
+        String secret = java.util.Base64.getUrlEncoder()
+                .withoutPadding().encodeToString(bytes);
+
+        var challenge = new AuthVerificationCode();
+        challenge.setEmail(email);
+        challenge.setUser(user);
+        challenge.setPurpose(DELETION_LINK);
+        challenge.setCodeHash(passwords.encode(secret));
+        challenge.setAttempts(0);
+        challenge.setIssuedAt(now);
+        challenge.setExpiresAt(now.plusSeconds(900));
+        challenge.setCredentialVersion(user.getCredentialVersion());
+
+        challenges.saveAndFlush(challenge);
+
+        return challenge.getId() + "." + secret;
+    }
+
     private void issueDeletionLink(String email, User user, Locale locale) {
         locks.lock("challenge:" + DELETION_LINK + ":" + email);
         Instant now = Instant.now();

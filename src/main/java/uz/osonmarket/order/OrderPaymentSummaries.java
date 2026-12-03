@@ -25,11 +25,37 @@ class OrderPaymentSummaries {
                 WITH pending AS (
                     SELECT order_id, SUM(requested_amount) AS amount FROM payments
                     WHERE order_id IN (:ids) AND status IN ('SUBMITTED', 'UNDER_REVIEW') GROUP BY order_id
+                ), reviewer_totals AS (
+                    SELECT order_id,
+                        COALESCE(SUM(amount) FILTER (
+                            WHERE event_type = 'PAYMENT_APPROVED'
+                        ), 0) AS captured,
+                        COALESCE(SUM(amount) FILTER (
+                            WHERE event_type = 'REFUND_CONFIRMED'
+                        ), 0) AS refunded
+                    FROM reviewer_test_events
+                    WHERE order_id IN (:ids)
+                    GROUP BY order_id
                 )
-                SELECT a.id AS order_id, l.captured AS confirmed, l.refunded, p.amount AS pending,
-                       EXISTS (SELECT 1 FROM payments c WHERE c.order_id = a.id AND c.payment_method_code = 'CASH') AS cash
-                FROM orders a LEFT JOIN order_ledger_totals l ON l.order_id = a.id
-                LEFT JOIN pending p ON p.order_id = a.id WHERE a.id IN (:ids)
+                SELECT a.id AS order_id,
+                       CASE WHEN a.reviewer_test_order
+                            THEN COALESCE(r.captured, 0)
+                            ELSE l.captured END AS confirmed,
+                       CASE WHEN a.reviewer_test_order
+                            THEN COALESCE(r.refunded, 0)
+                            ELSE l.refunded END AS refunded,
+                       CASE WHEN a.reviewer_test_order
+                            THEN 0 ELSE p.amount END AS pending,
+                       NOT a.reviewer_test_order AND EXISTS (
+                           SELECT 1 FROM payments c
+                           WHERE c.order_id = a.id
+                           AND c.payment_method_code = 'CASH'
+                       ) AS cash
+                FROM orders a
+                LEFT JOIN order_ledger_totals l ON l.order_id = a.id
+                LEFT JOIN reviewer_totals r ON r.order_id = a.id
+                LEFT JOIN pending p ON p.order_id = a.id
+                WHERE a.id IN (:ids)
                 """, Map.of("ids", ids), rs -> {
             var result = new HashMap<UUID, Totals>();
             while (rs.next()) {

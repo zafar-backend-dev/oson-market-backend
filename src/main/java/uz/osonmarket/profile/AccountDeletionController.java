@@ -39,5 +39,26 @@ public class AccountDeletionController {
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).build();
     }
 
+
+    @PostMapping("/reviewer-link")
+    public ResponseEntity<ReviewerLink> reviewerLink(
+            @AuthenticationPrincipal Jwt jwt,
+            @Valid @RequestBody ReviewerPassword input) {
+
+        String token = auth.requestReviewerDeletionLink(
+                UUID.fromString(jwt.getSubject()), input.password());
+
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(new ReviewerLink(token));
+    }
+
+    public record ReviewerPassword(
+            @jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 72)
+            String password) {}
+
+    public record ReviewerLink(String token) {}
+
     public record Challenge(UUID challengeId) {}
 }

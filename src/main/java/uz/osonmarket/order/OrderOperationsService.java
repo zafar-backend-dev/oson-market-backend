@@ -90,6 +90,7 @@ public class OrderOperationsService {
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void recordCapturedPayment(UUID orderId, UUID actorId, boolean cash) {
         var order = orders.findForUpdate(orderId).orElseThrow(OrderOperationsService::notFound);
+        rejectReviewerTestOrder(order);
         if (order.paidAt != null || !OrderStatus.awaitsPayment(order.status)) {
             throw new AuthException(HttpStatus.CONFLICT, "payment.review.order");
         }
@@ -98,6 +99,72 @@ public class OrderOperationsService {
         } else {
             order.paidAt = Instant.now();
         }
+        em.flush();
+    }
+
+    @Transactional
+    public void advanceReviewerOrder(UUID id) {
+        var order = orders.findForUpdate(id).orElse(null);
+
+        if (order == null || !order.reviewerTestOrder
+                || order.user == null
+                || !order.user.isReviewerTestAccount()
+                || !"ACTIVE".equals(order.user.getStatus())
+                || order.fulfillmentMethod == null) return;
+
+        if (!List.of("PENDING", "NEW_UNPAID", "NEW_PAID",
+                "PROCESSING", "READY_FOR_PICKUP",
+                "READY_FOR_DELIVERY", "OUT_FOR_DELIVERY")
+                .contains(order.status)) return;
+
+        boolean fullyPaid = Boolean.TRUE.equals(
+                em.createNativeQuery("""
+                    SELECT COALESCE(SUM(CASE
+                        WHEN event_type = 'PAYMENT_APPROVED' THEN amount
+                        WHEN event_type = 'REFUND_CONFIRMED' THEN -amount
+                        ELSE 0 END), 0) >= :total
+                    FROM reviewer_test_events
+                    WHERE order_id = :id
+                      AND user_id = :owner
+                      AND currency = :currency
+                    """)
+                    .setParameter("id", id)
+                    .setParameter("owner", order.user.getId())
+                    .setParameter("currency", order.currency)
+                    .setParameter("total", order.grandTotal)
+                    .getSingleResult());
+
+        if (!fullyPaid || order.grandTotal.signum() <= 0) return;
+
+        if (List.of("PENDING", "NEW_UNPAID").contains(order.status)) {
+            recordStatus(order, OrderStatus.NEW_PAID, null,
+                    "REVIEWER_TEST_PAYMENT");
+            em.flush();
+            return;
+        }
+
+        boolean due = Boolean.TRUE.equals(
+                em.createNativeQuery("""
+                    SELECT COALESCE(MAX(created_at),
+                        CAST(:fallback AS timestamptz))
+                        <= CURRENT_TIMESTAMP - INTERVAL '30 seconds'
+                    FROM order_status_history
+                    WHERE order_id = :id
+                    """)
+                    .setParameter("id", id)
+                    .setParameter("fallback", order.placedAt)
+                    .getSingleResult());
+
+        if (!due) return;
+
+        OrderStatus.next(order.status, order.fulfillmentMethod)
+                .stream()
+                .filter(status -> status != OrderStatus.CANCELLED
+                        && status != OrderStatus.DELIVERY_FAILED)
+                .findFirst()
+                .ifPresent(target -> recordStatus(order, target, null,
+                        "REVIEWER_TEST_AUTO_PROGRESS"));
+
         em.flush();
     }
 

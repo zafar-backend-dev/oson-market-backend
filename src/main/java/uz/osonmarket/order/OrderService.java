@@ -187,7 +187,33 @@ public class OrderService {
         String note = reason.strip();
         if ("CANCELLED".equals(order.status) && note.equals(order.cancellationReason)) return view(order, language);
         if (!canCancel(order)) throw failure(HttpStatus.CONFLICT, "order.cancel.unavailable");
+        if (order.reviewerTestOrder) {
+            for (String eventType : List.of(
+                    "REFUND_REQUESTED",
+                    "REFUND_APPROVED",
+                    "REFUND_CONFIRMED")) {
+                em.createNativeQuery("""
+                        INSERT INTO reviewer_test_events
+                            (user_id, order_id, payment_id,
+                             event_type, amount, currency, note)
+                        SELECT user_id, order_id, payment_id,
+                               :eventType, amount, currency,
+                               'SIMULATION - NO REAL MONEY'
+                        FROM reviewer_test_events
+                        WHERE order_id = :orderId
+                          AND user_id = :owner
+                          AND event_type = 'PAYMENT_APPROVED'
+                        ON CONFLICT DO NOTHING
+                        """)
+                        .setParameter("eventType", eventType)
+                        .setParameter("orderId", id)
+                        .setParameter("owner", owner)
+                        .executeUpdate();
+            }
+        }
+
         operations.recordStatus(order, OrderStatus.CANCELLED, owner, note);
+        em.flush();
         return view(order, language);
     }
 
@@ -211,6 +237,11 @@ public class OrderService {
     }
 
     private boolean canCancel(CustomerOrder order) {
+        if (order.reviewerTestOrder) {
+            return List.of("PENDING", "NEW_UNPAID", "NEW_PAID",
+                    "PROCESSING", "READY_FOR_PICKUP",
+                    "READY_FOR_DELIVERY").contains(order.status);
+        }
         return order.paidAt == null && ("NEW_UNPAID".equals(order.status) || "PENDING".equals(order.status))
                 && !operations.hasCapturedPayment(order.id);
     }

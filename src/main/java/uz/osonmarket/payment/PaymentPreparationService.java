@@ -64,6 +64,8 @@ public class PaymentPreparationService {
                     ? payments.findTop20ByOrderTerms_OrderIdAndStatusOrderByPreparedAtDescIdDesc(orderId, PaymentStatus.DRAFT)
                     : payments.findTop20ByOrderTerms_OrderIdAndStatusAndBankCardIsNotNullOrderByPreparedAtDescIdDesc(
                             orderId, PaymentStatus.DRAFT)).stream()
+                        .filter(draft -> draft.paymentMethodCode != PaymentMethodCode.TEST
+                                || !testApproved(draft.id))
                         .map(draft -> {
                             if (draft.paymentMethodCode == PaymentMethodCode.TEST) {
                                 return new PaymentPreparationDto.Draft(draft.id, draft.idempotencyKey,
@@ -105,7 +107,10 @@ public class PaymentPreparationService {
             }
             var created = rs.getTimestamp("created_at");
             return new PaymentPreparationDto.Application(id, PaymentMethodCode.valueOf(rs.getString("payment_method_code")),
-                    rs.getString("currency"), PaymentStatus.valueOf(rs.getString("status")), rs.getBigDecimal("requested_amount"),
+                    rs.getString("currency"),
+                    testApproved(id) ? PaymentStatus.APPROVED
+                            : PaymentStatus.valueOf(rs.getString("status")),
+                    rs.getBigDecimal("requested_amount"),
                     created == null ? null : created.toInstant(), rs.getString("rejection_reason"), List.copyOf(changes));
         }, orderId);
     }
@@ -128,7 +133,9 @@ public class PaymentPreparationService {
             throw error(HttpStatus.BAD_REQUEST, "amount");
         }
         if (prior != null && (prior.status != PaymentStatus.DRAFT
-                || !Objects.equals(input.cardId(), cardId(prior.bankCard))
+                || !Objects.equals(input.cardId(),
+                        prior.paymentMethodCode == PaymentMethodCode.TEST
+                                ? TEST_CARD_ID : cardId(prior.bankCard))
                 || prior.requestedAmount.compareTo(amount) != 0)) {
             throw error(HttpStatus.CONFLICT, "idempotency");
         }
@@ -219,6 +226,13 @@ public class PaymentPreparationService {
         availableCard(cardId(payment.bankCard), payment);
     }
 
+    private boolean testApproved(UUID paymentId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM reviewer_test_events " +
+                "WHERE payment_id = ? AND event_type = 'PAYMENT_APPROVED')",
+                Boolean.class, paymentId));
+    }
+
     private BigDecimal pendingAmount(UUID orderId) {
         return jdbc.queryForObject("""
                 SELECT COALESCE(SUM(requested_amount), 0) FROM payments
@@ -266,6 +280,22 @@ public class PaymentPreparationService {
                 || !locked.currency.equals(order.currency())))) {
             throw error(HttpStatus.CONFLICT, "total");
         }
+        if (order.reviewerTestOrder()) {
+            return jdbc.queryForObject("""
+                    SELECT
+                        COALESCE(SUM(amount) FILTER (
+                            WHERE event_type = 'PAYMENT_APPROVED'
+                        ), 0),
+                        COALESCE(SUM(amount) FILTER (
+                            WHERE event_type = 'REFUND_CONFIRMED'
+                        ), 0)
+                    FROM reviewer_test_events
+                    WHERE order_id = ?
+                    """, (rs, row) -> balanceValues(
+                        order, rs.getBigDecimal(1),
+                        rs.getBigDecimal(2)), order.id());
+        }
+
         var rows = jdbc.query("SELECT captured, refunded FROM order_ledger_totals WHERE order_id = ?",
                 (rs, row) -> balanceValues(order, rs.getBigDecimal(1), rs.getBigDecimal(2)), order.id());
         return rows.isEmpty() ? balanceValues(order, null, BigDecimal.ZERO) : rows.get(0);

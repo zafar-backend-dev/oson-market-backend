@@ -27,6 +27,7 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     @Query("""
             select p from Payment p where p.status in :statuses and p.submittedAt is not null
             and p.orderTerms.orderId = coalesce(:orderId, p.orderTerms.orderId)
+            and p.paymentMethodCode <> uz.osonmarket.payment.PaymentMethodCode.TEST
             """)
     Page<Payment> findReviewQueue(Collection<PaymentStatus> statuses, UUID orderId, Pageable page);
 }

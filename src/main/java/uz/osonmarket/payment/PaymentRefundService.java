@@ -49,7 +49,10 @@ class PaymentRefundService {
                 SELECT t.payment_id, p.order_id, t.amount, t.currency, p.payment_method_code
                 FROM payment_transactions t JOIN payments p ON p.id = t.payment_id
                 JOIN orders o ON o.id = p.order_id
-                WHERE t.id = ? AND t.kind = 'PAYMENT_CAPTURE' AND p.status = 'APPROVED' FOR UPDATE OF o, t
+                WHERE t.id = ? AND t.kind = 'PAYMENT_CAPTURE' AND p.status = 'APPROVED'
+                AND o.reviewer_test_order IS FALSE
+                AND p.payment_method_code <> 'TEST'
+                FOR UPDATE OF o, t
                 """, (rs,n) -> new Capture(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getBigDecimal(3),
                         rs.getString(4), PaymentMethodCode.valueOf(rs.getString(5))), captureId)
                 .stream().findFirst().orElseThrow(() -> new AuthException(HttpStatus.NOT_FOUND, "payment.refund.missing"));
@@ -144,6 +147,49 @@ class PaymentRefundService {
     }
 
     List<View> list(UUID viewer, UUID order) {
+        boolean reviewer = Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM orders o
+                    JOIN users u ON u.id = o.user_id
+                    WHERE o.id = ? AND u.id = ?
+                      AND o.reviewer_test_order IS TRUE
+                      AND u.reviewer_test_account IS TRUE
+                      AND u.role = 'USER'
+                )
+                """, Boolean.class, order, viewer));
+
+        if (reviewer) {
+            return db.query("""
+                    SELECT c.id, c.payment_id, c.amount,
+                           c.currency, r.created_at, c.created_at
+                    FROM reviewer_test_events c
+                    JOIN reviewer_test_events r
+                      ON r.payment_id = c.payment_id
+                     AND r.order_id = c.order_id
+                     AND r.user_id = c.user_id
+                     AND r.event_type = 'REFUND_REQUESTED'
+                    WHERE c.order_id = ?
+                      AND c.user_id = ?
+                      AND c.event_type = 'REFUND_CONFIRMED'
+                    ORDER BY c.created_at DESC
+                    """, (rs, n) -> new View(
+                        rs.getObject(1, UUID.class),
+                        rs.getObject(2, UUID.class),
+                        null,
+                        rs.getBigDecimal(3).toPlainString(),
+                        rs.getString(4),
+                        "CONFIRMED",
+                        "SIMULATION - NO REAL MONEY",
+                        rs.getTimestamp(5).toInstant(),
+                        rs.getTimestamp(6).toInstant(),
+                        List.of(
+                            new History("REQUESTED",
+                                rs.getTimestamp(5).toInstant()),
+                            new History("CONFIRMED",
+                                rs.getTimestamp(6).toInstant())
+                        )), order, viewer);
+        }
+
         return db.query("""
                 SELECT r.id, r.capture_transaction_id, t.id, r.amount, r.currency, r.status, r.reason_detail,
                        r.requested_at, r.confirmed_at

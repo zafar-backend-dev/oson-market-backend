@@ -23,18 +23,21 @@ public class PaymentProofService {
     private final PaymentRepository payments;
     private final PaymentProofCrypto crypto;
     private final JdbcTemplate jdbc;
+    private final uz.osonmarket.order.OrderOperationsService orderOperations;
     private final EntityManager entities;
     private final ApplicationEventPublisher events;
     private final OrderChatNotices chat;
 
     public PaymentProofService(PaymentPreparationService preparation, PaymentProofRepository proofs,
                                PaymentRepository payments, PaymentProofCrypto crypto,
-                               JdbcTemplate jdbc, EntityManager entities, ApplicationEventPublisher events, OrderChatNotices chat) {
+                               JdbcTemplate jdbc, EntityManager entities, ApplicationEventPublisher events, OrderChatNotices chat,
+                                uz.osonmarket.order.OrderOperationsService orderOperations) {
         this.preparation = preparation;
         this.proofs = proofs;
         this.payments = payments;
         this.crypto = crypto;
         this.jdbc = jdbc;
+        this.orderOperations = orderOperations;
         this.entities = entities;
         this.events = events;
         this.chat = chat;
@@ -45,6 +48,11 @@ public class PaymentProofService {
         preparation.ownedOrder(owner, orderId, true);
         Payment payment = payment(orderId, paymentId);
         if (payment.status != PaymentStatus.DRAFT) throw conflict("status");
+
+        if (payment.paymentMethodCode == PaymentMethodCode.TEST
+                && testApproved(paymentId)) {
+            throw conflict("status");
+        }
 
         PaymentProofImage image = PaymentProofImage.read(file);
         PaymentProof old = proofs.findByPayment_Id(paymentId).orElse(null);
@@ -72,12 +80,50 @@ public class PaymentProofService {
         Payment payment = payment(orderId, paymentId);
         PaymentProof proof = proof(paymentId);
         if (!proof.id.equals(proofId)) throw conflict("changed");
+
+        if (order.reviewerTestOrder()
+                && payment.paymentMethodCode == PaymentMethodCode.TEST
+                && testApproved(paymentId)
+                && proof.finalizedAt != null) {
+            return new PaymentProofDto.Submission(
+                    payment.id, proof.id,
+                    PaymentStatus.APPROVED, proof.finalizedAt);
+        }
         if (payment.status == PaymentStatus.SUBMITTED && proof.finalizedAt != null) {
             return new PaymentProofDto.Submission(payment.id, proof.id, payment.status, payment.submittedAt);
         }
         if (payment.status != PaymentStatus.DRAFT) throw conflict("status");
         preparation.checkSubmission(order, payment);
         crypto.decrypt(paymentId, proof.encryptedContent);
+
+        if (order.reviewerTestOrder()) {
+            if (payment.paymentMethodCode != PaymentMethodCode.TEST) {
+                throw conflict("status");
+            }
+
+            Instant testNow = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+            for (String eventType : new String[]{
+                    "PAYMENT_REVIEW", "PAYMENT_APPROVED"}) {
+                jdbc.update(
+                    "INSERT INTO reviewer_test_events " +
+                    "(user_id, order_id, payment_id, event_type, amount, currency, note) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) " +
+                    "ON CONFLICT DO NOTHING",
+                    owner, orderId, paymentId, eventType,
+                    payment.requestedAmount, payment.currency,
+                    "SIMULATION - NO REAL MONEY"
+                );
+            }
+
+            proof.finalizedAt = testNow;
+            entities.flush();
+            orderOperations.advanceReviewerOrder(orderId);
+
+            return new PaymentProofDto.Submission(
+                    payment.id, proof.id,
+                    PaymentStatus.APPROVED, testNow);
+        }
 
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         proof.finalizedAt = now;
@@ -124,6 +170,13 @@ public class PaymentProofService {
                     AND (requester.role = 'ADMIN' OR o.user_id = requester.id)
                 """, (rs, row) -> rs.getBoolean("admin"), requester, orderId, paymentId)
                 .stream().findFirst().orElseThrow(PaymentProofService::notFound);
+    }
+
+    private boolean testApproved(UUID paymentId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM reviewer_test_events " +
+                "WHERE payment_id = ? AND event_type = 'PAYMENT_APPROVED')",
+                Boolean.class, paymentId));
     }
 
     private Payment payment(UUID orderId, UUID paymentId) {
