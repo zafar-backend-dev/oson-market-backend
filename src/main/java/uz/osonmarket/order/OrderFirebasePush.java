@@ -117,7 +117,7 @@ public class OrderFirebasePush {
                 "notification", Map.of("title", "Oson Market", "body", body),
                 "data", data,
                 "android", Map.of("priority", "HIGH", "notification", Map.of(
-                        "channel_id", channel, "sound", "default", "tag", tag))));
+                        "channel_id", channel, "sound", "default", "tag", tag, "icon", "ic_stat_oson", "color", "#8039D8"))));
         var response = sendPayload(payload);
         if (response.statusCode() == 200) return;
         if (response.statusCode() == 404) {

@@ -24,7 +24,7 @@ public class AuthErrorHandler {
     ResponseEntity<ErrorBody> auth(AuthException ex, Locale locale) {
         Long seconds = ex.retryAfterSeconds();
         if (seconds == null) {
-            return error(ex.status(), ex.code(), List.of(), locale);
+            return error(ex.status(), ex.code(), ex.fields(), locale);
         }
         return ResponseEntity.status(ex.status()).cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.CONTENT_LANGUAGE, AuthMessages.language(locale))
@@ -40,8 +40,28 @@ public class AuthErrorHandler {
     }
 
     @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
-    ResponseEntity<ErrorBody> uploadSize(Locale locale) {
-        return error(HttpStatus.PAYLOAD_TOO_LARGE, "profile.avatar.size", List.of(), locale);
+    ResponseEntity<ErrorBody> uploadSize(
+            jakarta.servlet.http.HttpServletRequest request,
+            Locale locale) {
+
+        String path = request.getServletPath();
+
+        boolean packageUpload = "PUT".equals(request.getMethod())
+                && path != null
+                && path.matches(
+                    "^/api/admin/advertisements/[0-9a-fA-F-]{36}/packages/(UNIVERSAL|UZ|RU)$"
+                );
+
+        String code = packageUpload
+                ? "advertisement.packageSize"
+                : "profile.avatar.size";
+
+        return error(
+                HttpStatus.PAYLOAD_TOO_LARGE,
+                code,
+                List.of(),
+                locale
+        );
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

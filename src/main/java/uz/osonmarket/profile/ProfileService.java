@@ -1,6 +1,8 @@
 package uz.osonmarket.profile;
 
 import jakarta.persistence.EntityManager;
+import org.springframework.beans.factory.annotation.Autowired;
+import uz.osonmarket.analytics.consent.AnalyticsProfileEvents;
 import uz.osonmarket.auth.service.AccountSecurityNotices;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -30,6 +32,21 @@ public class ProfileService {
     private final CredentialRevocation credentials;
     private final AccountSecurityNotices notices;
 
+    @Autowired(required = false)
+    private AnalyticsProfileEvents analyticsProfileEvents;
+
+    private void recordProfileUpdated(UUID userId) {
+        if (analyticsProfileEvents != null) {
+            analyticsProfileEvents.profileUpdated(userId);
+        }
+    }
+
+    private void recordAvatarChanged(UUID userId) {
+        if (analyticsProfileEvents != null) {
+            analyticsProfileEvents.avatarChanged(userId);
+        }
+    }
+
     ProfileService(EntityManager em, UserRepository users, AuthLocks locks, PasswordEncoder passwords, CredentialRevocation credentials, AccountSecurityNotices notices) {
         this.em = em;
         this.users = users;
@@ -48,14 +65,27 @@ public class ProfileService {
     public View update(UUID id, ProfileRequests.Update input) {
         User user = account(id, true);
         UserProfile profile = profile(user);
-        profile.setFirstName(clean(input.firstName()));
-        profile.setLastName(clean(input.lastName()));
+        String firstName = clean(input.firstName());
+        String lastName = clean(input.lastName());
         String phone = clean(input.phone());
+
+        boolean analyticsChanged =
+                !Objects.equals(profile.getFirstName(), firstName)
+                || !Objects.equals(profile.getLastName(), lastName)
+                || !Objects.equals(profile.getPhone(), phone);
+
+        profile.setFirstName(firstName);
+        profile.setLastName(lastName);
         if (!java.util.Objects.equals(profile.getPhone(), phone)) {
             profile.setPhone(phone);
             notices.send(id, AccountSecurityNotices.Event.PHONE_CHANGED);
         }
         user.setUpdatedAt(Instant.now());
+
+        if (analyticsChanged) {
+            recordProfileUpdated(id);
+        }
+
         return view(user, profile);
     }
 
@@ -70,6 +100,7 @@ public class ProfileService {
             }
             user.setUsername(normalized);
             user.setUpdatedAt(Instant.now());
+            recordProfileUpdated(id);
         }
         return view(user, em.find(UserProfile.class, id));
     }
@@ -124,6 +155,7 @@ public class ProfileService {
         em.persist(new ProfileAvatar(media.getId(), image.content()));
         profile.setAvatarMedia(media);
         user.setUpdatedAt(Instant.now());
+        recordAvatarChanged(id);
         return view(user, profile);
     }
 
@@ -134,6 +166,7 @@ public class ProfileService {
         if (profile != null && profile.getAvatarMedia() != null) {
             removeAvatar(profile);
             user.setUpdatedAt(Instant.now());
+            recordAvatarChanged(id);
         }
     }
 

@@ -29,6 +29,14 @@ class ChatSocket {
     private final Map<Session, Client> clients = new ConcurrentHashMap<>();
     private final Map<Session, Activity> activities = new ConcurrentHashMap<>();
     private final ChatService chat;
+
+    private final uz.osonmarket.presence.PresenceService presence;
+
+    private final Map<Session, List<UUID>> presenceSubscriptions =
+            new ConcurrentHashMap<>();
+
+    private final Map<Session, String> presenceSnapshots =
+            new ConcurrentHashMap<>();
     private final JwtDecoder decoder;
     private final uz.osonmarket.recovery.RestoreGate restoreGate;
     private final ObjectMapper json;
@@ -36,11 +44,13 @@ class ChatSocket {
     private final List<String> webOrigins;
 
     ChatSocket(ChatService chat, JwtDecoder decoder, ObjectMapper json,
+               uz.osonmarket.presence.PresenceService presence,
                uz.osonmarket.recovery.RestoreGate restoreGate,
                @Value("${app.mobile-frontend-origins}") List<String> origins,
                @Value("${app.cors-origin}") String webOrigin,
                @Value("${app.local-frontend-origin}") String localOrigin) {
         this.chat = chat;
+        this.presence = presence;
         this.decoder = decoder;
         this.restoreGate = restoreGate;
         this.json = json;
@@ -102,6 +112,8 @@ class ChatSocket {
         @Override
         public void onClose(Session session, CloseReason reason) {
             clients.remove(session);
+        presenceSubscriptions.remove(session);
+        presenceSnapshots.remove(session);
             stopActivity(session);
         }
 
@@ -151,6 +163,24 @@ class ChatSocket {
                     stopActivity(session);
                     send(session, Map.of("type", "ACK", "requestId", requestId, "data", saved));
                 }
+                case "SEND_PRODUCT_REPLY" -> {
+                    var saved = chat.sendProductReply(
+                            actor,
+                            userId,
+                            UUID.fromString(requestId),
+                            UUID.fromString(input.path("productId").asText()),
+                            input.path("text").isTextual()
+                                    ? input.path("text").textValue() : null,
+                            input.hasNonNull("replyToId")
+                                    ? input.path("replyToId").asLong() : null);
+
+                    stopActivity(session);
+
+                    send(session, Map.of(
+                            "type", "ACK",
+                            "requestId", requestId,
+                            "data", saved));
+                }
                 case "DELETE_MESSAGE" -> chat.delete(actor, userId, input.path("messageId").asLong());
                 case "REACT" -> chat.react(actor, userId, input.path("messageId").asLong(),
                         input.hasNonNull("emoji") ? input.path("emoji").asText() : null);
@@ -174,6 +204,43 @@ class ChatSocket {
                 }
                 case "UNREAD_COUNT" -> send(session, Map.of("type", "UNREAD_COUNT", "requestId", requestId,
                         "count", chat.unread(actor, userId)));
+                case "PRESENCE_SUBSCRIBE" -> {
+                    var targets = new java.util.LinkedHashSet<UUID>();
+
+                    if (actor.admin()) {
+                        var requested = input.path("userIds");
+
+                        if (!requested.isArray()
+                                || requested.size() > 100) {
+                            throw new IllegalArgumentException();
+                        }
+
+                        for (var target : requested) {
+                            targets.add(
+                                UUID.fromString(target.asText())
+                            );
+                        }
+                    }
+
+                    presenceSubscriptions.put(
+                        session,
+                        List.copyOf(targets)
+                    );
+
+                    presenceSnapshots.remove(session);
+
+                    publishPresence(
+                        session,
+                        actor,
+                        List.copyOf(targets)
+                    );
+                }
+
+                case "PRESENCE_UNSUBSCRIBE" -> {
+                    presenceSubscriptions.remove(session);
+                    presenceSnapshots.remove(session);
+                }
+
                 case "PING" -> send(session, Map.of("type", "PONG"));
                 default -> throw new IllegalArgumentException();
             }
@@ -283,6 +350,90 @@ class ChatSocket {
         });
     }
 
+    private void publishPresence(
+            Session session,
+            ChatService.Actor actor,
+            List<UUID> targets
+    ) {
+        if (!session.isOpen()) return;
+
+        if (!presenceSubscriptions.containsKey(session)) {
+            return;
+        }
+
+        var payload =
+                new java.util.LinkedHashMap<String, Object>();
+
+        payload.put("type", "PRESENCE");
+
+        if (actor.admin()) {
+            var statuses =
+                new java.util.LinkedHashMap<
+                    UUID,
+                    uz.osonmarket.presence.PresenceService.Presence
+                >();
+
+            for (UUID target : targets) {
+                statuses.put(target, presence.status(target));
+            }
+
+            payload.put("users", statuses);
+        } else {
+            payload.put("admin", presence.adminStatus());
+        }
+
+        try {
+            String snapshot = json.writeValueAsString(payload);
+
+            synchronized (session) {
+                if (!session.isOpen()
+                        || !targets.equals(
+                            presenceSubscriptions.get(session))) {
+                    return;
+                }
+
+                if (snapshot.equals(
+                        presenceSnapshots.get(session))) {
+                    return;
+                }
+
+                session.getBasicRemote().sendText(snapshot);
+
+                presenceSnapshots.put(session, snapshot);
+            }
+        } catch (IOException | IllegalStateException error) {
+            close(session);
+        }
+    }
+
+    @Scheduled(fixedDelay = 5000)
+    void broadcastPresence() {
+        presenceSubscriptions.forEach((session, targets) -> {
+            var client = clients.get(session);
+
+            if (client == null
+                    || client.actor() == null
+                    || !client.expires().isAfter(Instant.now())) {
+                close(session);
+                return;
+            }
+
+            try {
+                var actor = currentActor(client);
+
+                publishPresence(session, actor, targets);
+
+            } catch (JwtException error) {
+                close(session);
+            } catch (RuntimeException error) {
+                org.slf4j.LoggerFactory
+                    .getLogger(ChatSocket.class)
+                    .warn("Presence update failed: {}",
+                        error.getClass().getSimpleName());
+            }
+        });
+    }
+
     @Scheduled(fixedDelay = 5000)
     void closeExpired() {
         var now = Instant.now();
@@ -331,6 +482,8 @@ class ChatSocket {
 
     private void close(Session session, String reason) {
         clients.remove(session);
+        presenceSubscriptions.remove(session);
+        presenceSnapshots.remove(session);
         stopActivity(session);
         try {
             session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, reason));

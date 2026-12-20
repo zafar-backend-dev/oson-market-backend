@@ -31,6 +31,21 @@ public class ProductAdminController {
         return catalog.listProduct(pageable, categoryId);
     }
 
+    @PatchMapping(
+            value = "/bulk-status",
+            consumes = MediaType.APPLICATION_JSON_VALUE
+    )
+    public java.util.Map<String, Integer> bulkStatus(
+            @Valid @RequestBody BulkProductStatusRequest input
+    ) {
+        int changed = catalog.updateBulkStatus(input);
+
+        return java.util.Map.of(
+                "requested", input.productIds().size(),
+                "changed", changed
+        );
+    }
+
     @GetMapping("/{id}")
     public ProductDetail get(@PathVariable UUID id) {
         return forms.get(id);

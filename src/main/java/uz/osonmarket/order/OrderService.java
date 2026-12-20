@@ -1,5 +1,10 @@
 package uz.osonmarket.order;
 
+import uz.osonmarket.analytics.consent.AnalyticsOrderEvents;
+import uz.osonmarket.analytics.repository.AnalyticsServerEventRepository.EventType;
+import org.springframework.beans.factory.annotation.Autowired;
+
+
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -19,6 +24,10 @@ import uz.osonmarket.order.telegram.TelegramOrderQueue;
 
 @Service
 public class OrderService {
+
+    @Autowired
+    private AnalyticsOrderEvents analyticsOrderEvents;
+
     private static final String UZS = "UZS";
     private final CustomerOrderRepository orders;
     private final EntityManager em;
@@ -134,6 +143,16 @@ public class OrderService {
         operations.notifyStatus(order, OrderStatus.NEW_UNPAID, null, order.placedAt);
         OrderView view = view(order, language);
         if (!order.reviewerTestOrder) notifications.enqueue(view);
+        if (analyticsOrderEvents != null) {
+            analyticsOrderEvents.afterCommit(
+                userId,
+                order.id,
+                EventType.ORDER_CREATED,
+                order.placedAt,
+                order.reviewerTestOrder
+            );
+        }
+
         return new Result(view, true);
     }
 
@@ -277,7 +296,10 @@ public class OrderService {
                                   OrderView.PaymentSummary payment, java.util.function.Function<ProductType, String> thumbnail) {
         return new OrderView(order.id, order.orderNumber, order.status, order.currency, order.phone, order.telegramAddress,
                 order.placedAt, order.subtotal, order.discountTotal, order.shippingTotal, order.grandTotal,
-                order.items.stream().map(item -> new OrderView.Item(item.variant == null ? null : item.variant.getId(),
+                order.items.stream().map(item -> new OrderView.Item(
+                        item.variant == null || item.variant.getProduct() == null
+                                ? null : item.variant.getProduct().getId(),
+                        item.variant == null ? null : item.variant.getId(),
                         item.skuSnapshot, "ru".equals(language) ? item.titleRuSnapshot : item.titleUzSnapshot,
                         "ru".equals(language) ? item.variantTitleRuSnapshot : item.variantTitleUzSnapshot,
                         item.quantity, item.unitPrice, item.discountAmount, item.lineTotal, thumbnail.apply(item.variant))).toList(),

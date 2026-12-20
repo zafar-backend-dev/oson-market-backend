@@ -19,6 +19,14 @@ import java.util.UUID;
 @Entity
 @Table(name = "payments")
 public class Payment {
+
+    @Column(name = "hamyon_attempt_id", unique = true, updatable = false)
+    UUID hamyonAttemptId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "electronic_system", length = 20, updatable = false)
+    ElectronicPaymentSystem electronicSystem;
+
     @Embedded
     BankCardDetails cardDetails;
 

@@ -21,6 +21,14 @@ import org.hibernate.annotations.Immutable;
 @Table(name = "payment_transactions")
 @Immutable
 public class PaymentTransaction {
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "confirmation_source", nullable = false, length = 20, updatable = false)
+    PaymentConfirmationSource confirmationSource = PaymentConfirmationSource.ADMIN;
+
+    @Column(name = "hamyon_attempt_id", unique = true, updatable = false)
+    UUID hamyonAttemptId;
+
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     UUID id;
@@ -61,7 +69,7 @@ public class PaymentTransaction {
     @JoinColumn(name = "refund_id", nullable = true)
     Refund refund;
 
-    @Column(name = "confirmed_by_user_id", nullable = false)
+    @Column(name = "confirmed_by_user_id", nullable = true)
     UUID confirmedByUserId;
 
     @Column(name = "bank_posted_at", nullable = true)

@@ -1,6 +1,9 @@
 package uz.osonmarket.chat;
 
 import java.time.Instant;
+import jakarta.persistence.EntityManager;
+import uz.osonmarket.catalog.customer.tree.CatalogTreeService;
+import uz.osonmarket.domain.catalog.Product;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -13,23 +16,34 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import uz.osonmarket.auth.persistence.UserRepository;
+import uz.osonmarket.analytics.consent.AnalyticsChatEvents;
+import uz.osonmarket.analytics.repository.AnalyticsServerEventRepository.EventType;
 
 @Service
 class ChatService implements ApplicationRunner {
     private static final String COLUMNS = """
             id, owner_id, sender_id, sender_admin, text, media_type, media_name,
-            created_at, read_at, reply_to_id, deleted_at, user_reaction, admin_reaction, revision
+            created_at, read_at, reply_to_id, deleted_at, user_reaction, admin_reaction, revision, product_id, product_title_uz, product_title_ru, product_image_url, product_price, product_currency
             """;
     private static final Set<String> REACTIONS = Set.of("👍", "❤️", "😂", "😮", "😢", "🙏",
             "🔥", "👏", "🎉", "😍", "😊", "🤔", "😎", "🤩", "💯", "✅", "👎", "😡", "🙌", "💚", "✨", "👀", "🤝", "💪");
     private final JdbcTemplate jdbc;
     private final UserRepository users;
     private final ApplicationEventPublisher events;
+    private final EntityManager em;
+    private final CatalogTreeService catalog;
+    private final AnalyticsChatEvents analyticsChatEvents;
 
-    ChatService(JdbcTemplate jdbc, UserRepository users, ApplicationEventPublisher events) {
+    ChatService(JdbcTemplate jdbc, UserRepository users,
+                ApplicationEventPublisher events,
+                EntityManager em, CatalogTreeService catalog,
+                AnalyticsChatEvents analyticsChatEvents) {
         this.jdbc = jdbc;
         this.users = users;
         this.events = events;
+        this.em = em;
+        this.catalog = catalog;
+        this.analyticsChatEvents = analyticsChatEvents;
     }
 
     @Override
@@ -51,7 +65,13 @@ class ChatService implements ApplicationRunner {
                     ADD COLUMN IF NOT EXISTS deleted_at timestamptz,
                     ADD COLUMN IF NOT EXISTS user_reaction varchar(16),
                     ADD COLUMN IF NOT EXISTS admin_reaction varchar(16),
-                    ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 0
+                    ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS product_id uuid,
+                    ADD COLUMN IF NOT EXISTS product_title_uz text,
+                    ADD COLUMN IF NOT EXISTS product_title_ru text,
+                    ADD COLUMN IF NOT EXISTS product_image_url text,
+                    ADD COLUMN IF NOT EXISTS product_price numeric,
+                    ADD COLUMN IF NOT EXISTS product_currency varchar(8)
                 """);
         jdbc.execute("""
                 CREATE INDEX IF NOT EXISTS mobile_chat_owner_history
@@ -108,7 +128,37 @@ class ChatService implements ApplicationRunner {
     }
 
     @Transactional
-    public Message send(Actor actor, UUID requested, UUID requestId, String text, ChatMedia media, Long replyTo) {
+    public Message send(Actor actor, UUID requested, UUID requestId,
+                        String text, ChatMedia media, Long replyTo) {
+        return sendInternal(actor, requested, requestId, text, media, replyTo, null);
+    }
+
+    @Transactional
+    public Message sendProductReply(Actor actor, UUID requested,
+                                    UUID requestId, UUID productId,
+                                    String text, Long replyTo) {
+        owner(actor, requested);
+
+        if (productId == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Product required");
+        }
+
+        Product product = em.find(Product.class, productId);
+
+        if (product == null || !catalog.visible(product)) {
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND, "Product not found");
+        }
+
+        return sendInternal(actor, requested, requestId,
+                text, null, replyTo, productId);
+    }
+
+    private Message sendInternal(Actor actor, UUID requested,
+                                 UUID requestId, String text,
+                                 ChatMedia media, Long replyTo,
+                                 UUID productId) {
         UUID owner = owner(actor, requested);
         if (requestId == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "requestId required");
         String body = text == null ? null : text.strip();
@@ -123,20 +173,54 @@ class ChatService implements ApplicationRunner {
                 """, Boolean.class, owner, replyTo))) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Reply target not found");
         }
+        ProductSnapshot snapshot = productId == null
+                ? null : productSnapshot(productId);
+
         var saved = jdbc.query("""
                 INSERT INTO mobile_chat_messages (owner_id, sender_id, sender_admin, request_id, text,
-                    media_type, media_name, media, reply_to_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    media_type, media_name, media, reply_to_id, product_id,
+                    product_title_uz, product_title_ru, product_image_url,
+                    product_price, product_currency)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (owner_id, sender_id, request_id) DO NOTHING
                 RETURNING
                 """ + COLUMNS, ChatService::message, owner, actor.id(), actor.admin(), requestId,
                 media == null ? body : null, media == null ? null : media.type(),
-                media == null ? null : media.name(), media == null ? null : media.bytes(), replyTo);
+                media == null ? null : media.name(), media == null ? null : media.bytes(), replyTo, productId,
+                snapshot == null ? null : snapshot.titleUz(),
+                snapshot == null ? null : snapshot.titleRu(),
+                snapshot == null ? null : snapshot.imageUrl(),
+                snapshot == null ? null : snapshot.price(),
+                snapshot == null ? null : snapshot.currency());
         if (saved.isEmpty()) {
             return jdbc.queryForObject("SELECT " + COLUMNS + """
                     FROM mobile_chat_messages WHERE owner_id = ? AND sender_id = ? AND request_id = ?
                     """, ChatService::message, owner, actor.id(), requestId);
         }
         var message = saved.get(0);
+
+        if (!actor.admin() && analyticsChatEvents.isEnabled()) {
+            var occurredAt = java.time.Instant.now();
+
+            analyticsChatEvents.afterCommit(
+                    actor.id(), message.id(), 0,
+                    EventType.CHAT_MESSAGE_SENT,
+                    occurredAt, false, message.productId());
+
+            if (media != null) {
+                if ("VOICE".equals(message.kind())) {
+                    analyticsChatEvents.afterCommit(
+                            actor.id(), message.id(), 0,
+                            EventType.CHAT_VOICE_SENT,
+                            occurredAt, false);
+                } else if ("IMAGE".equals(message.kind())) {
+                    analyticsChatEvents.afterCommit(
+                            actor.id(), message.id(), 0,
+                            EventType.CHAT_ATTACHMENT_SENT,
+                            occurredAt, false);
+                }
+            }
+        }
         events.publishEvent(new Changed(owner, "MESSAGE", message));
         if (actor.admin()) events.publishEvent(new ChatPushEvent(owner, message.id()));
         return message;
@@ -145,12 +229,24 @@ class ChatService implements ApplicationRunner {
     @Transactional
     public Message delete(Actor actor, UUID requested, long messageId) {
         UUID owner = owner(actor, requested);
-        return changed(owner, jdbc.query("""
+        Message message = changed(owner, jdbc.query("""
                 UPDATE mobile_chat_messages
                 SET deleted_at = now(), text = '', media = NULL, media_type = NULL, media_name = NULL,
-                    user_reaction = NULL, admin_reaction = NULL, revision = revision + 1
+                    user_reaction = NULL, admin_reaction = NULL, product_id = NULL,
+                    product_title_uz = NULL, product_title_ru = NULL,
+                    product_image_url = NULL, product_price = NULL,
+                    product_currency = NULL, revision = revision + 1
                 WHERE owner_id = ? AND id = ? AND sender_id = ? AND deleted_at IS NULL RETURNING
                 """ + COLUMNS, ChatService::message, owner, messageId, actor.id()));
+
+        if (!actor.admin() && analyticsChatEvents.isEnabled()) {
+            analyticsChatEvents.afterCommit(
+                    actor.id(), message.id(), 0,
+                    EventType.CHAT_MESSAGE_DELETED,
+                    java.time.Instant.now(), false);
+        }
+
+        return message;
     }
 
     @Transactional
@@ -160,10 +256,79 @@ class ChatService implements ApplicationRunner {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported reaction");
         }
         String column = actor.admin() ? "admin_reaction" : "user_reaction";
-        return changed(owner, jdbc.query("""
-                UPDATE mobile_chat_messages SET %s = ?, revision = revision + 1
-                WHERE owner_id = ? AND id = ? AND deleted_at IS NULL RETURNING
-                """.formatted(column) + COLUMNS, ChatService::message, emoji, owner, messageId));
+
+        boolean trackReaction =
+                !actor.admin()
+                && emoji != null
+                && analyticsChatEvents.isEnabled();
+
+        boolean reactionChanged = false;
+        Message message;
+
+        if (trackReaction) {
+            record ReactionResult(
+                    Message message,
+                    boolean reactionChanged) {}
+
+            var results = jdbc.query("""
+                    WITH previous AS MATERIALIZED (
+                        SELECT id, user_reaction
+                        FROM mobile_chat_messages
+                        WHERE owner_id = ?
+                          AND id = ?
+                          AND deleted_at IS NULL
+                        FOR UPDATE
+                    ),
+                    updated AS (
+                        UPDATE mobile_chat_messages m
+                        SET user_reaction = ?,
+                            revision = m.revision + 1
+                        FROM previous p
+                        WHERE m.id = p.id
+                          AND m.deleted_at IS NULL
+                        RETURNING m.*,
+                            (p.user_reaction IS DISTINCT FROM
+                             m.user_reaction) AS reaction_changed
+                    )
+                    SELECT * FROM updated
+                    """,
+                    (rs, row) -> new ReactionResult(
+                            ChatService.message(rs, row),
+                            rs.getBoolean("reaction_changed")),
+                    owner, messageId, emoji);
+
+            if (results.isEmpty()) {
+                throw new ResponseStatusException(
+                        HttpStatus.NOT_FOUND);
+            }
+
+            var result = results.get(0);
+
+            message = changed(
+                    owner, List.of(result.message()));
+
+            reactionChanged = result.reactionChanged();
+
+        } else {
+            message = changed(owner, jdbc.query("""
+                    UPDATE mobile_chat_messages SET %s = ?, revision = revision + 1
+                    WHERE owner_id = ? AND id = ? AND deleted_at IS NULL RETURNING
+                    """.formatted(column) + COLUMNS,
+                    ChatService::message,
+                    emoji, owner, messageId));
+        }
+
+        if (reactionChanged) {
+            analyticsChatEvents.afterCommit(
+                    actor.id(),
+                    message.id(),
+                    message.revision(),
+                    EventType.CHAT_REACTION_ADDED,
+                    java.time.Instant.now(),
+                    false);
+        }
+
+        return message;
     }
 
     private Message changed(UUID owner, List<Message> messages) {
@@ -211,22 +376,98 @@ class ChatService implements ApplicationRunner {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
+        private ProductSnapshot productSnapshot(UUID productId) {
+        return jdbc.query("""
+                SELECT
+                    COALESCE(uz.title, ru.title, p.slug, p.id::text) AS title_uz,
+                    COALESCE(ru.title, uz.title, p.slug, p.id::text) AS title_ru,
+                    image.id AS image_id,
+                    price.amount
+                FROM products p
+                LEFT JOIN product_translations uz
+                    ON uz.product_id = p.id AND uz.language_code = 'uz'
+                LEFT JOIN product_translations ru
+                    ON ru.product_id = p.id AND ru.language_code = 'ru'
+                LEFT JOIN LATERAL (
+                    SELECT i.id
+                    FROM product_variants v
+                    JOIN product_variant_images i ON i.variant_id = v.id
+                    JOIN media_files m ON m.id = i.media_id
+                    WHERE v.product_id = p.id
+                      AND (v.status IS NULL OR v.status IN ('ACTIVE', 'PUBLISHED'))
+                    ORDER BY v.is_default DESC NULLS LAST,
+                             i.is_primary DESC NULLS LAST,
+                             i.sort_order NULLS LAST, i.id
+                    LIMIT 1
+                ) image ON true
+                LEFT JOIN LATERAL (
+                    SELECT CASE
+                        WHEN vp.sale_price > 0
+                         AND vp.sale_price < vp.regular_price
+                        THEN vp.sale_price
+                        ELSE vp.regular_price
+                    END AS amount
+                    FROM product_variants v
+                    JOIN variant_prices vp ON vp.variant_id = v.id
+                    WHERE v.product_id = p.id
+                      AND (v.status IS NULL OR v.status IN ('ACTIVE', 'PUBLISHED'))
+                      AND vp.currency_code = 'UZS'
+                      AND vp.regular_price > 0
+                      AND (vp.valid_from IS NULL OR vp.valid_from <= now())
+                      AND (vp.valid_to IS NULL OR vp.valid_to > now())
+                    ORDER BY v.is_default DESC NULLS LAST,
+                             v.id, vp.valid_from DESC NULLS LAST, vp.id DESC
+                    LIMIT 1
+                ) price ON true
+                WHERE p.id = ?
+                """, (rs, row) -> {
+            UUID imageId = rs.getObject("image_id", UUID.class);
+            String imageUrl = imageId == null ? null :
+                    "/api/catalog/products/" + productId +
+                    "/images/" + imageId + "?size=card";
+
+            return new ProductSnapshot(
+                    rs.getString("title_uz"),
+                    rs.getString("title_ru"),
+                    imageUrl,
+                    rs.getBigDecimal("amount"),
+                    "UZS");
+        }, productId).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Product not found"));
+    }
+
+    record ProductSnapshot(
+            String titleUz,
+            String titleRu,
+            String imageUrl,
+            java.math.BigDecimal price,
+            String currency) {}
     private static Message message(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
         var read = rs.getTimestamp("read_at");
         String type = rs.getString("media_type");
         return new Message(rs.getLong("id"), rs.getObject("owner_id", UUID.class),
                 rs.getObject("sender_id", UUID.class), rs.getBoolean("sender_admin"),
+                rs.getObject("product_id") != null ? "PRODUCT_REPLY" :
                 type == null ? "TEXT" : type.startsWith("image/") ? "IMAGE" : "VOICE",
                 rs.getString("text"), type, rs.getString("media_name"),
                 rs.getTimestamp("created_at").toInstant(), read == null ? null : read.toInstant(),
                 rs.getObject("reply_to_id", Long.class), rs.getTimestamp("deleted_at") != null,
-                rs.getString("user_reaction"), rs.getString("admin_reaction"), rs.getInt("revision"));
+                rs.getString("user_reaction"), rs.getString("admin_reaction"),
+                rs.getInt("revision"), rs.getObject("product_id", UUID.class),
+                rs.getString("product_title_uz") == null ? null :
+                new ProductSnapshot(
+                    rs.getString("product_title_uz"),
+                    rs.getString("product_title_ru"),
+                    rs.getString("product_image_url"),
+                    rs.getBigDecimal("product_price"),
+                    rs.getString("product_currency")));
     }
 
     record Actor(UUID id, boolean admin) {}
     record Message(long id, UUID userId, UUID senderId, boolean senderAdmin, String kind,
                    String text, String mediaType, String fileName, Instant createdAt, Instant readAt,
-                   Long replyToId, boolean deleted, String userReaction, String adminReaction, int revision) {}
+                   Long replyToId, boolean deleted, String userReaction, String adminReaction, int revision, UUID productId, ProductSnapshot productSnapshot) {}
     record Conversation(UUID userId, String username, String firstName, String lastName, String phone,
                         long lastMessageId, long unread) {}
     record ReadReceipt(UUID userId, boolean readerAdmin, long throughId, int updated) {}

@@ -51,11 +51,12 @@ public class PaymentPreparationService {
         PaymentPreparationDto.Balance balance = balance(order, terms.findById(orderId).orElse(null));
         BigDecimal pending = pendingAmount(orderId).setScale(2);
         BigDecimal available = payable(order) ? balance.remaining().subtract(pending).max(BigDecimal.ZERO).setScale(2) : BigDecimal.ZERO.setScale(2);
+        ElectronicPaymentSystem activeSystem = ElectronicPaymentSystem.valueOf(activeElectronicSystem(false));
         var options = order.reviewerTestOrder()
                 ? payable(order) && available.signum() > 0
                     ? List.of(testOption(locale, balance.currency(), available))
                     : List.<PaymentPreparationDto.Option>of()
-                : payable(order) && available.signum() > 0
+                : payable(order) && available.signum() > 0 && activeSystem == ElectronicPaymentSystem.SCREENSHOT
                 ? cards.findAvailableCardOptions(balance.currency(), available).stream()
                         .map(card -> option(card, locale, card.details, card.bankName, card.cardLabel)).toList()
                 : java.util.List.<PaymentPreparationDto.Option>of();
@@ -79,7 +80,9 @@ public class PaymentPreparationService {
                         }).toList()
                 : java.util.List.<PaymentPreparationDto.Draft>of();
         return new PaymentPreparationDto.Options(balance, options, drafts, pending, applications(orderId), available,
-                !order.reviewerTestOrder() && available.signum() > 0 && cashEnabled());
+                !order.reviewerTestOrder() && available.signum() > 0 && cashEnabled(), activeSystem,
+                !order.reviewerTestOrder() && activeSystem == ElectronicPaymentSystem.HAMYON_API
+                        && available.signum() > 0 && "UZS".equals(balance.currency()));
     }
 
     private List<PaymentPreparationDto.Application> applications(UUID orderId) {
@@ -167,6 +170,9 @@ public class PaymentPreparationService {
                             : "Bu xavfsiz sinov to‘lovi. Hech qanday pul o‘tkazmang.");
         }
 
+        if (prior == null && !screenshotActive(true)) {
+            throw error(HttpStatus.CONFLICT, "unavailable");
+        }
         PaymentBankCard card = availableCard(input.cardId(), prior);
         var method = Hibernate.unproxy(card.paymentMethod, PaymentMethod.class);
         BankCardDetails details = prior == null ? card.details : prior.cardDetails;
@@ -183,6 +189,7 @@ public class PaymentPreparationService {
             draft.orderTerms = existingTerms;
             draft.paymentMethod = method;
             draft.paymentMethodCode = method.code;
+            draft.electronicSystem = ElectronicPaymentSystem.SCREENSHOT;
             draft.bankCard = card;
             draft.destinationAccountId = card.destinationAccountId;
             draft.requestedAmount = amount;
@@ -233,7 +240,7 @@ public class PaymentPreparationService {
                 Boolean.class, paymentId));
     }
 
-    private BigDecimal pendingAmount(UUID orderId) {
+    BigDecimal pendingAmount(UUID orderId) {
         return jdbc.queryForObject("""
                 SELECT COALESCE(SUM(requested_amount), 0) FROM payments
                 WHERE order_id = ? AND status IN ('SUBMITTED', 'UNDER_REVIEW')
@@ -264,7 +271,7 @@ public class PaymentPreparationService {
                        o.reviewer_test_order,
                        EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.payment_method_code = 'CASH') AS cash
                 FROM orders o JOIN users u ON u.id = o.user_id
-                WHERE o.id = ? AND o.user_id = ? AND u.role = 'USER'
+                WHERE o.id = ? AND o.user_id = ? AND u.role IN ('USER', 'ADMIN')
                 """;
         return jdbc.query(lock ? query + " FOR UPDATE OF o" : query, (rs, row) ->
                 new Order(rs.getObject("id", UUID.class), rs.getBigDecimal("grand_total"),
@@ -310,7 +317,7 @@ public class PaymentPreparationService {
                 remaining.setScale(2), refunded.setScale(2), legacyPaid ? null : net);
     }
 
-    private OrderPaymentTerms lockTerms(Order order, OrderPaymentTerms existing) {
+    OrderPaymentTerms lockTerms(Order order, OrderPaymentTerms existing) {
         if (existing != null) return existing;
         var locked = new OrderPaymentTerms();
         locked.orderId = order.id();
@@ -318,6 +325,15 @@ public class PaymentPreparationService {
         locked.currency = order.currency();
         locked.lockedAt = Instant.now();
         return terms.saveAndFlush(locked);
+    }
+
+    private boolean screenshotActive(boolean lock) {
+        return ElectronicPaymentSystem.SCREENSHOT.name().equals(activeElectronicSystem(lock));
+    }
+
+    private String activeElectronicSystem(boolean lock) {
+        String query = "SELECT active_system FROM electronic_payment_settings WHERE id = 1";
+        return jdbc.queryForObject(lock ? query + " FOR SHARE" : query, String.class);
     }
 
     private boolean cashEnabled() {
@@ -375,7 +391,7 @@ public class PaymentPreparationService {
                 || (order.cashFulfillment() && uz.osonmarket.order.OrderStatus.awaitsPayment(order.status())));
     }
 
-    private static UUID cardId(PaymentBankCard card) {
+    static UUID cardId(PaymentBankCard card) {
         if (card instanceof HibernateProxy proxy) {
             return (UUID) proxy.getHibernateLazyInitializer().getInternalIdentifier();
         }

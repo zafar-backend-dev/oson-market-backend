@@ -45,7 +45,24 @@ public class RecoveryMaintenanceFilter extends OncePerRequestFilter {
             probe(request, response);
             return;
         }
-        if (marker == null || Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
+        String path = request.getRequestURI();
+        boolean active = marker != null && !Files.notExists(marker, LinkOption.NOFOLLOW_LINKS);
+        if ("/recovery-maintenance".equals(path) || "/api/site/recovery-maintenance".equals(path)) {
+            response.setHeader("Access-Control-Allow-Origin", "*");
+            response.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+            response.setHeader("Cache-Control", "no-store");
+            if ("OPTIONS".equals(request.getMethod())) {
+                response.setStatus(HttpServletResponse.SC_NO_CONTENT);
+            } else if ("GET".equals(request.getMethod())) {
+                response.setContentType("application/json");
+                response.getWriter().write("{\"active\":" + active + "}");
+            } else {
+                response.setStatus(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
+                response.setHeader("Allow", "GET, OPTIONS");
+            }
+            return;
+        }
+        if (!active) {
             chain.doFilter(request, response);
             return;
         }

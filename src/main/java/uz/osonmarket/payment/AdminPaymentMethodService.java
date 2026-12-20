@@ -37,6 +37,9 @@ public class AdminPaymentMethodService {
 
     @Transactional
     public void setEnabled(PaymentMethodCode code, boolean enabled) {
+        if (code == PaymentMethodCode.CASH && !enabled) {
+            throw new AuthException(HttpStatus.CONFLICT, "payment.method.cashRequired");
+        }
         PaymentMethod method = methods.lockByCode(code)
                 .orElseThrow(() -> new AuthException(HttpStatus.NOT_FOUND, "payment.method.notFound"));
         if (enabled && code != PaymentMethodCode.CASH && !Boolean.TRUE.equals(jdbc.queryForObject("""

@@ -24,8 +24,34 @@ import uz.osonmarket.advertising.admin.AdvertisementModel.*;
 public class AdvertisementAdminController {
     private final AdvertisementService advertisements;
 
-    public AdvertisementAdminController(AdvertisementService advertisements) {
+    private final AdvertisementCreativeRepository creatives;
+    private final uz.osonmarket.auth.persistence.UserRepository users;
+
+    public AdvertisementAdminController(
+            AdvertisementService advertisements,
+            AdvertisementCreativeRepository creatives,
+            uz.osonmarket.auth.persistence.UserRepository users) {
         this.advertisements = advertisements;
+        this.creatives = creatives;
+        this.users = users;
+    }
+
+    @PostMapping("/{id}/display/publish")
+    public ResponseEntity<View> publishDisplay(
+            @PathVariable UUID id,
+            @Valid @RequestBody Send input,
+            @Parameter(hidden = true)
+            @AuthenticationPrincipal Jwt jwt) {
+
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(advertisements.publishDisplay(
+                id,
+                input.expectedRevision(),
+                UUID.fromString(jwt.getSubject()),
+                creatives,
+                users
+            ));
     }
 
     @GetMapping
@@ -37,9 +63,55 @@ public class AdvertisementAdminController {
         return advertisements.list(status, channel, q, PageRequest.of(page, size));
     }
 
+    @GetMapping("/display")
+    public PagedModel<View> listDisplay(
+            @RequestParam(defaultValue = "0")
+            @Min(0) int page,
+            @RequestParam(defaultValue = "20")
+            @Min(1) @Max(100) int size) {
+
+        return advertisements.listDisplay(
+            PageRequest.of(page, size)
+        );
+    }
+
+    @PutMapping(
+        value = "/{id}/display/details",
+        consumes = MediaType.APPLICATION_JSON_VALUE
+    )
+    public View updateDisplay(
+            @PathVariable UUID id,
+            @RequestParam @Positive long expectedRevision,
+            @Valid @RequestBody Input input,
+            @Parameter(hidden = true)
+            @AuthenticationPrincipal Jwt jwt) {
+
+        return advertisements.updateDisplay(
+            id,
+            expectedRevision,
+            input,
+            UUID.fromString(jwt.getSubject())
+        );
+    }
+
     @GetMapping("/{id}")
     public View get(@PathVariable UUID id) {
         return advertisements.get(id);
+    }
+
+    @PostMapping(
+        value = "/display",
+        consumes = MediaType.APPLICATION_JSON_VALUE
+    )
+    @ResponseStatus(HttpStatus.CREATED)
+    public View createDisplay(
+            @Valid @RequestBody Input input,
+            @Parameter(hidden = true)
+            @AuthenticationPrincipal Jwt jwt) {
+        return advertisements.createDisplay(
+            input,
+            UUID.fromString(jwt.getSubject())
+        );
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

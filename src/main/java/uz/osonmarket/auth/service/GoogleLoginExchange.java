@@ -31,11 +31,12 @@ public class GoogleLoginExchange {
 
     public GoogleLoginExchange(@Value("${app.google.frontend-callback}") String callback,
                                @Value("${app.cors-origin}") String origin,
-                               @Value("${app.google.mobile-callback}") URI mobileCallback) {
+                               @Value("${app.google.mobile-callback}") URI mobileCallback, org.springframework.core.env.Environment environment) {
+        boolean localTest = environment.acceptsProfiles(org.springframework.core.env.Profiles.of("local-test"));
         this.callback = URI.create(callback);
         this.origin = origin;
         this.mobileCallback = mobileCallback;
-        if (!"https".equals(mobileCallback.getScheme())
+        if ((! "https".equals(mobileCallback.getScheme()) && !(localTest && "http://localhost:3000".equals(origin)))
                 || !origin.equals(mobileCallback.getScheme() + "://" + mobileCallback.getRawAuthority())
                 || mobileCallback.getUserInfo() != null || mobileCallback.getRawQuery() != null
                 || mobileCallback.getRawFragment() != null) {

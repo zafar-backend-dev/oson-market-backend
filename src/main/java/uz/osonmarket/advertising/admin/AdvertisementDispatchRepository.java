@@ -9,6 +9,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 
 interface AdvertisementDispatchRepository extends JpaRepository<AdvertisementDispatch, UUID> {
+
+    boolean existsByAdvertisementId(UUID advertisementId);
     @Query(value = """
             SELECT * FROM advertisement_dispatches WHERE next_push_at <= :now
             ORDER BY next_push_at, id LIMIT 1 FOR UPDATE SKIP LOCKED

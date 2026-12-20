@@ -6,6 +6,21 @@ public class AuthException extends RuntimeException {
     private final HttpStatus status;
     private final String code;
     private final Long retryAfterSeconds;
+    private java.util.List<String> fields = java.util.List.of();
+
+    public static AuthException withFields(
+            HttpStatus status,
+            String code,
+            java.util.List<String> fields) {
+
+        AuthException exception = new AuthException(status, code);
+        exception.fields = java.util.List.copyOf(fields);
+        return exception;
+    }
+
+    public java.util.List<String> fields() {
+        return fields;
+    }
 
     public AuthException(HttpStatus status, String code) {
         this(status, code, null);

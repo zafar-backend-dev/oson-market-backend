@@ -1,5 +1,11 @@
 package uz.osonmarket.order;
 
+import uz.osonmarket.analytics.consent.AnalyticsOrderEvents;
+import uz.osonmarket.analytics.consent.AnalyticsPaymentEvents;
+import uz.osonmarket.analytics.repository.AnalyticsServerEventRepository.EventType;
+import org.springframework.beans.factory.annotation.Autowired;
+
+
 import uz.osonmarket.chat.OrderChatNotices;
 
 import java.math.BigDecimal;
@@ -20,6 +26,21 @@ import uz.osonmarket.branch.BranchAdminController.Location;
 
 @Service
 public class OrderOperationsService {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private uz.osonmarket.catalog.customer.tree.CatalogTreeService orderImageCatalog;
+
+
+    @Autowired
+    private AnalyticsOrderEvents analyticsOrderEvents;
+
+    @Autowired
+    private AnalyticsPaymentEvents analyticsPaymentEvents;
+
+    @org.springframework.beans.factory.annotation.Value(
+        "${app.analytics.server-events.enabled:false}")
+    private boolean serverAnalyticsEnabled;
+
     private final jakarta.persistence.EntityManager em;
     private final CustomerOrderRepository orders;
     private final OrderNotificationRepository notifications;
@@ -240,29 +261,139 @@ public class OrderOperationsService {
         history.save(entry);
         if (target == OrderStatus.CANCELLED) {
             order.cancellationReason = reason;
-            cancelPendingCash(order.id, actorId, now);
+            cancelPendingCash(
+                    order,
+                    actorId,
+                    now,
+                    !"Account deletion requested".equals(reason));
         }
         if (target == OrderStatus.NEW_PAID) order.paidAt = now;
         order.status = target.name();
         notifyStatus(order, target, reason, now);
         if (target != OrderStatus.NEW_PAID) chatOrder(order, target, false, reason, now);
+
+        if (analyticsOrderEvents != null
+                && order.user != null
+                && !"Account deletion requested".equals(reason)
+                && !target.name().equals(entry.oldStatus)) {
+
+            EventType analyticsType = switch (target) {
+                case CANCELLED -> EventType.ORDER_CANCELLED;
+                case PICKED_UP, DELIVERED -> EventType.ORDER_COMPLETED;
+                default -> null;
+            };
+
+            if (analyticsType != null) {
+                analyticsOrderEvents.afterCommit(
+                    order.user.getId(),
+                    order.id,
+                    analyticsType,
+                    now,
+                    order.reviewerTestOrder
+                );
+            }
+        }
     }
 
-    private void cancelPendingCash(UUID orderId, UUID actor, Instant now) {
-        if (!Boolean.TRUE.equals(em.createNativeQuery("SELECT to_regclass('payments') IS NOT NULL").getSingleResult())) return;
-        em.createNativeQuery("""
+    private void cancelPendingCash(
+            CustomerOrder order,
+            UUID actor,
+            Instant now,
+            boolean collectAnalytics) {
+
+        if (!Boolean.TRUE.equals(em.createNativeQuery(
+                "SELECT to_regclass('payments') IS NOT NULL")
+                .getSingleResult())) return;
+
+        if (!serverAnalyticsEnabled
+                || !collectAnalytics
+                || analyticsPaymentEvents == null
+                || order.user == null
+                || order.reviewerTestOrder) {
+
+            em.createNativeQuery("""
                 WITH pending AS (
-                    SELECT id, status FROM payments WHERE order_id = :id AND payment_method_code = 'CASH'
-                    AND status IN ('SUBMITTED','UNDER_REVIEW')
+                    SELECT id, status FROM payments
+                    WHERE order_id = :id
+                      AND payment_method_code = 'CASH'
+                      AND status IN ('SUBMITTED','UNDER_REVIEW')
                 ), cancelled AS (
-                    UPDATE payments p SET status = 'CANCELLED' FROM pending
-                    WHERE p.id = pending.id RETURNING p.id, pending.status
+                    UPDATE payments p SET status = 'CANCELLED'
+                    FROM pending
+                    WHERE p.id = pending.id
+                    RETURNING p.id, pending.status
                 )
-                INSERT INTO payment_status_history(payment_id,old_status,new_status,actor_user_id,actor_role,reason_code,created_at)
+                INSERT INTO payment_status_history(
+                    payment_id,old_status,new_status,
+                    actor_user_id,actor_role,reason_code,created_at)
                 SELECT id,status,'CANCELLED',:actor,
-                    CASE WHEN CAST(:actor AS uuid) IS NULL THEN 'SYSTEM' ELSE COALESCE((SELECT role::text FROM users WHERE id = :actor),'SYSTEM') END,
-                    'ORDER_CANCELLED',:at FROM cancelled
-                """).setParameter("id", orderId).setParameter("actor", actor).setParameter("at", now).executeUpdate();
+                    CASE WHEN CAST(:actor AS uuid) IS NULL
+                        THEN 'SYSTEM'
+                        ELSE COALESCE(
+                            (SELECT role::text FROM users
+                             WHERE id = :actor),'SYSTEM')
+                    END,
+                    'ORDER_CANCELLED',:at
+                FROM cancelled
+                """)
+                .setParameter("id", order.id)
+                .setParameter("actor", actor)
+                .setParameter("at", now)
+                .executeUpdate();
+
+            return;
+        }
+
+        var cancelledPayments = em.createNativeQuery("""
+                WITH pending AS (
+                    SELECT id, status FROM payments
+                    WHERE order_id = :id
+                      AND payment_method_code = 'CASH'
+                      AND status IN ('SUBMITTED','UNDER_REVIEW')
+                ), cancelled AS (
+                    UPDATE payments p SET status = 'CANCELLED'
+                    FROM pending
+                    WHERE p.id = pending.id
+                    RETURNING p.id, pending.status
+                ), recorded AS (
+                    INSERT INTO payment_status_history(
+                        payment_id,old_status,new_status,
+                        actor_user_id,actor_role,reason_code,created_at)
+                    SELECT id,status,'CANCELLED',:actor,
+                        CASE WHEN CAST(:actor AS uuid) IS NULL
+                            THEN 'SYSTEM'
+                            ELSE COALESCE(
+                                (SELECT role::text FROM users
+                                 WHERE id = :actor),'SYSTEM')
+                        END,
+                        'ORDER_CANCELLED',:at
+                    FROM cancelled
+                    RETURNING payment_id
+                )
+                SELECT payment_id FROM recorded
+                """)
+                .setParameter("id", order.id)
+                .setParameter("actor", actor)
+                .setParameter("at", now)
+                .getResultList();
+
+        if (!collectAnalytics
+                || analyticsPaymentEvents == null
+                || order.user == null
+                || order.reviewerTestOrder) {
+            return;
+        }
+
+        for (Object value : cancelledPayments) {
+            if (value instanceof UUID paymentId) {
+                analyticsPaymentEvents.afterCommit(
+                        order.user.getId(),
+                        paymentId,
+                        EventType.PAYMENT_CANCELLED,
+                        now,
+                        false);
+            }
+        }
     }
 
     void chatOrder(CustomerOrder order, OrderStatus status, boolean created, String reason, Instant at) {
@@ -399,7 +530,7 @@ public class OrderOperationsService {
         boolean customerCanCancel = order.paidAt == null && List.of("PENDING", "NEW_UNPAID").contains(order.status)
                 && !hasCapturedPayment(order.id);
         return new AdminDetail(OrderService.view(order, locale.getLanguage(), customerCanCancel,
-                paymentSummaries.load(List.of(order.id)).getOrDefault(order.id, OrderPaymentSummaries.Totals.NONE).forOrder(order), variant -> null),
+                paymentSummaries.load(List.of(order.id)).getOrDefault(order.id, OrderPaymentSummaries.Totals.NONE).forOrder(order), orderImageCatalog::orderThumbnail),
                 allowedActions(order), order.fulfillmentMethod,
                 order.fulfillmentBranchId, order.deliveryAddress, order.deliveryLatitude, order.deliveryLongitude,
                 order.deliveryDistanceKm, order.deliveryPricePerKm, order.cancellationReason, order.paidAt,

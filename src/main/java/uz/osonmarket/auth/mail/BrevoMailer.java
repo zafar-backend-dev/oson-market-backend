@@ -20,6 +20,9 @@ import uz.osonmarket.auth.api.AuthMessages;
 public class BrevoMailer {
     private static final Logger log = LoggerFactory.getLogger(BrevoMailer.class);
     private final RestClient client;
+    private boolean outboundEnabled = true;
+    @Value("${app.auth-email-enabled:false}")
+    private boolean authEmailEnabled;
     private final String sender;
     private final String deletionSite;
     private final AuthMessages messages;
@@ -47,8 +50,14 @@ public class BrevoMailer {
         deletionSite = origin.toASCIIString().replaceAll("/$", "");
     }
 
+    @Value("${app.outbound-enabled:true}")
+    void configureOutbound(boolean enabled) {
+        this.outboundEnabled = enabled;
+    }
+
     public void sendCode(String email, String purpose, String code, long ttlSeconds, Locale locale) {
         try {
+            if (!outboundEnabled && !authEmailEnabled) throw new RestClientException("Outbound email is disabled");
             client.post().uri("/smtp/email").body(Map.of(
                     "sender", Map.of("email", sender, "name", "Oson Market"),
                     "to", List.of(Map.of("email", email)),
@@ -112,6 +121,7 @@ public class BrevoMailer {
                 </td></tr></table></td></tr></table></body></html>
                 """.formatted(ru ? "ru" : "uz", subject, subject, org.springframework.web.util.HtmlUtils.htmlEscape(greeting),
                 intro, unopened, link, action, expiry, safety, website, help);
+        if (!outboundEnabled) throw new RestClientException("Outbound email is disabled");
         client.post().uri("/smtp/email").body(Map.of(
                 "sender", Map.of("email", sender, "name", "Oson Market"),
                 "to", List.of(Map.of("email", email)),
@@ -122,6 +132,7 @@ public class BrevoMailer {
     }
 
     public void sendHtml(String email, String subject, String html, UUID deliveryId) {
+        if (!outboundEnabled) throw new RestClientException("Outbound email is disabled");
         client.post().uri("/smtp/email").body(Map.of(
                 "sender", Map.of("email", sender, "name", "Oson Market"),
                 "to", List.of(Map.of("email", email)),

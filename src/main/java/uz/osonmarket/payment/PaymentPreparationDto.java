@@ -40,7 +40,7 @@ public final class PaymentPreparationDto {
                           @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal pending,
                           List<Application> applications,
                           @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal availableAmount,
-                          boolean cashAvailable) {}
+                          boolean cashAvailable, ElectronicPaymentSystem activeElectronicSystem, boolean hamyonAvailable) {}
 
     public record Instructions(UUID paymentId, PaymentStatus status, Balance balance,
                                @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal amount,

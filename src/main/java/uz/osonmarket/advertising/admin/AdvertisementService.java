@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManager;
 import uz.osonmarket.catalog.persistence.ProductRepository;
+import uz.osonmarket.catalog.persistence.CategoryRepository;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.Locale;
@@ -29,10 +30,15 @@ class AdvertisementService {
     private final AuthLocks locks;
     private final ObjectMapper json;
     private final ProductRepository products;
+    private final CategoryRepository categories;
+    private final AdvertisementDisplaySettingsRepository displaySettings;
+    private final AdvertisementPackageRepository packages;
 
     AdvertisementService(EntityManager entities, AdvertisementRepository advertisements,
                          AdvertisementHistoryRepository history, AdvertisementAssets assets, AuthLocks locks,
-                         ObjectMapper json, AdvertisementDispatchRepository dispatches, ProductRepository products) {
+                         ObjectMapper json, AdvertisementDispatchRepository dispatches, ProductRepository products,
+                          AdvertisementDisplaySettingsRepository displaySettings, CategoryRepository categories,
+                          AdvertisementPackageRepository packages) {
         this.entities = entities;
         this.advertisements = advertisements;
         this.history = history;
@@ -41,6 +47,9 @@ class AdvertisementService {
         this.json = json;
         this.dispatches = dispatches;
         this.products = products;
+        this.categories = categories;
+        this.displaySettings = displaySettings;
+        this.packages = packages;
     }
 
     @Transactional(readOnly = true)
@@ -76,6 +85,126 @@ class AdvertisementService {
     }
 
     @Transactional
+    public View createDisplay(Input input, UUID actor) {
+        Instant now = Instant.now();
+
+        var ad = new Advertisement();
+
+        ad.id = UUID.randomUUID();
+        ad.status = Status.DRAFT;
+        ad.createdAt = now;
+        ad.createdBy = actor;
+
+        applyDisplay(ad, input);
+
+        ad.updatedBy = actor;
+        ad.updatedAt = now;
+
+        entities.persist(ad);
+
+        View result = record(
+            ad, "CREATED", actor, now, null
+        );
+
+        // Ensure the parent row exists before inserting
+        // the display settings foreign key.
+        entities.flush();
+
+        var settings = new AdvertisementDisplaySettings();
+
+        settings.advertisementId = ad.id;
+        settings.audienceMode =
+            AdvertisementDisplaySettings.AudienceMode.DISABLED;
+
+        settings.contentMode =
+            AdvertisementDisplaySettings.ContentMode.UNIVERSAL;
+
+        settings.closeDelaySeconds = 0;
+        settings.updatedAt = now;
+        settings.audienceUpdatedAt = now;
+        settings.audienceUpdatedBy = actor;
+
+        entities.persist(settings);
+
+        return result;
+    }
+
+    @Transactional(readOnly = true)
+    public PagedModel<View> listDisplay(Pageable pageable) {
+        Instant now = Instant.now();
+
+        return new PagedModel<>(
+            advertisements.searchDisplay(pageable)
+                .map(ad -> view(snapshot(ad), now))
+        );
+    }
+
+    @Transactional
+    public View updateDisplay(
+            UUID id,
+            long revision,
+            Input input,
+            UUID actor) {
+
+        Advertisement ad = editable(id, revision);
+
+        var settings = displaySettings.findById(id)
+            .orElseThrow(() -> new AuthException(
+                HttpStatus.NOT_FOUND,
+                "advertisement.notFound"
+            ));
+
+        if (dispatches.existsByAdvertisementId(id)
+                || (ad.status != Status.DRAFT
+                    && ad.status != Status.PAUSED)) {
+
+            throw new AuthException(
+                HttpStatus.CONFLICT,
+                "advertisement.invalidStatus"
+            );
+        }
+
+        Instant now = Instant.now();
+
+        applyDisplay(ad, input);
+
+        return record(ad, "UPDATED", actor, now, null);
+    }
+
+    private void applyDisplay(Advertisement ad, Input input) {
+        if (input.endsAt() != null
+                && input.startsAt() != null
+                && !input.endsAt().isAfter(input.startsAt())) {
+            throw new AuthException(
+                HttpStatus.BAD_REQUEST,
+                "advertisement.invalidSchedule"
+            );
+        }
+
+        if (input.channels() == null
+                || input.channels().isEmpty()) {
+            throw new AuthException(
+                HttpStatus.BAD_REQUEST,
+                "advertisement.invalidStatus"
+            );
+        }
+
+        ad.titleUz = input.uz().title().strip();
+        ad.titleRu = input.ru().title().strip();
+        ad.descriptionUz = input.uz().description();
+        ad.descriptionRu = input.ru().description();
+
+        ad.webEnabled = input.channels().contains(Channel.WEB);
+        ad.appEnabled = input.channels().contains(Channel.APP);
+
+        ad.targetUrl = displayTarget(input.targetUrl());
+
+        ad.startsAt = input.startsAt();
+        ad.endsAt = input.endsAt();
+        ad.sortOrder = input.sortOrder();
+    }
+
+    @Transactional
     public View create(Input input, MultipartFile file, UUID actor) {
         Instant now = Instant.now();
         var ad = new Advertisement();
@@ -91,6 +220,14 @@ class AdvertisementService {
 
     @Transactional
     public View update(UUID id, long revision, Input input, MultipartFile file, UUID actor) {
+        locks.lock("advertisement:" + id);
+
+        if (displaySettings.existsById(id)) {
+            throw new AuthException(
+                HttpStatus.CONFLICT,
+                "advertisement.invalidStatus"
+            );
+        }
         Advertisement ad = editable(id, revision);
         Instant now = Instant.now();
         apply(ad, input, file, now);
@@ -100,6 +237,15 @@ class AdvertisementService {
 
     @Transactional
     public View change(UUID id, Change change, UUID actor) {
+        locks.lock("advertisement:" + id);
+
+        if (displaySettings.existsById(id)
+                && change.status() == Status.PUBLISHED) {
+            throw new AuthException(
+                HttpStatus.CONFLICT,
+                "advertisement.invalidStatus"
+            );
+        }
         Advertisement ad = editable(id, change.expectedRevision());
         Instant now = Instant.now();
         if (ad.status == change.status()) {
@@ -122,6 +268,13 @@ class AdvertisementService {
     @Transactional
     public AdvertisementDeliveryService.DispatchView send(UUID id, long revision, UUID actor) {
         locks.lock("advertisement:" + id);
+        if (displaySettings.existsById(id)) {
+            throw new AuthException(
+                HttpStatus.CONFLICT,
+                "advertisement.invalidStatus"
+            );
+        }
+
         var previous = dispatches.findByAdvertisementIdAndRequestedRevision(id, revision)
                 .or(() -> dispatches.revision(id, revision));
         if (previous.isPresent()) return AdvertisementDeliveryService.dispatchView(previous.get());
@@ -164,6 +317,202 @@ class AdvertisementService {
                 .map(AdvertisementDeliveryService::dispatchView));
     }
 
+    @Transactional
+    public View publishDisplay(
+            UUID id,
+            long revision,
+            UUID actor,
+            AdvertisementCreativeRepository creatives,
+            uz.osonmarket.auth.persistence.UserRepository users) {
+
+        Advertisement ad = editable(id, revision);
+
+        var settings = displaySettings.findById(id)
+            .orElseThrow(() -> new AuthException(
+                HttpStatus.NOT_FOUND,
+                "advertisement.notFound"
+            ));
+
+        if (dispatches.existsByAdvertisementId(id)
+                || (ad.status != Status.DRAFT
+                    && ad.status != Status.PAUSED)
+                || !(settings.audienceMode
+                    == AdvertisementDisplaySettings.AudienceMode.ALL_USERS
+                    || (settings.audienceMode
+                        == AdvertisementDisplaySettings.AudienceMode.TEST_ONLY
+                        && settings.testUserId != null))) {
+            throw new AuthException(
+                HttpStatus.CONFLICT,
+                "advertisement.invalidStatus"
+            );
+        }
+
+        boolean packagePublication = packages.existsById_AdvertisementId(id);
+
+        if (settings.audienceMode
+                == AdvertisementDisplaySettings.AudienceMode.TEST_ONLY) {
+            users.findById(settings.testUserId)
+                .filter(user ->
+                    "USER".equals(user.getRole())
+                    && "ACTIVE".equals(user.getStatus())
+                    && user.getEmailVerifiedAt() != null
+                    && !user.isReviewerTestAccount()
+                )
+                .orElseThrow(() -> new AuthException(
+                    HttpStatus.NOT_FOUND,
+                    "advertisement.testAccountNotFound"
+                ));
+        }
+
+        if ((!ad.webEnabled && !ad.appEnabled)
+                || !(settings.homeBanner
+                    || settings.betweenCategories
+                    || settings.betweenProducts
+                    || settings.productDetail
+                    || settings.homePopup
+                    || settings.searchResults)) {
+            throw new AuthException(
+                HttpStatus.BAD_REQUEST,
+                "advertisement.invalidStatus"
+            );
+        }
+
+        if (settings.contentMode == null) {
+            throw new AuthException(
+                HttpStatus.CONFLICT,
+                "advertisement.invalidStatus"
+            );
+        }
+
+        var locales = settings.contentMode
+                == AdvertisementDisplaySettings.ContentMode.UNIVERSAL
+            ? java.util.List.of(
+                AdvertisementCreative.LocaleSlot.UNIVERSAL
+            )
+            : java.util.List.of(
+                AdvertisementCreative.LocaleSlot.UZ,
+                AdvertisementCreative.LocaleSlot.RU
+            );
+
+        for (var locale : locales) {
+            if (packagePublication) {
+                try {
+                    var packageLocale =
+                        AdvertisementPackageId.LocaleSlot.valueOf(
+                            locale.name()
+                        );
+
+                    var preparation =
+                        new AdvertisementPackagePreparationService(
+                            packages
+                        );
+
+                    var prepared =
+                        preparation.preparePreview(id, packageLocale);
+
+                    String document =
+                        AdvertisementPackagePreviewDocument.build(
+                            prepared
+                        );
+
+                    if (document == null || document.isBlank()) {
+                        throw new IllegalArgumentException(
+                            "Empty package document"
+                        );
+                    }
+
+                } catch (IllegalArgumentException ex) {
+                    throw new AuthException(
+                        HttpStatus.CONFLICT,
+                        "advertisement.invalidStatus"
+                    );
+                }
+
+                continue;
+            }
+            var creative = creatives
+                .findByAdvertisementIdAndLocale(id, locale)
+                .orElseThrow(() -> new AuthException(
+                    HttpStatus.CONFLICT,
+                    "advertisement.invalidStatus"
+                ));
+
+            if (creative.format
+                    == AdvertisementCreative.Format.HTML) {
+
+                String validated =
+                    AdvertisementHtmlPublicationPolicy
+                        .validatedContent(creative);
+
+                if (validated == null) {
+                    throw new AuthException(
+                        HttpStatus.CONFLICT,
+                        "advertisement.invalidStatus"
+                    );
+                }
+
+                // Stored HTML is not modified during publication.
+                // Storefront delivery must validate it again.
+                continue;
+            }
+
+            if (creative.mediaId == null
+                    || (creative.format != AdvertisementCreative.Format.IMAGE
+                        && creative.format != AdvertisementCreative.Format.VIDEO)) {
+                throw new AuthException(
+                    HttpStatus.CONFLICT,
+                    "advertisement.invalidStatus"
+                );
+            }
+
+            var media = assets.metadata(id, creative.mediaId);
+
+            String expected = creative.format
+                    == AdvertisementCreative.Format.IMAGE
+                ? "image/png"
+                : "video/mp4";
+
+            long limit = creative.format
+                    == AdvertisementCreative.Format.IMAGE
+                ? 2L * 1024 * 1024
+                : 25L * 1024 * 1024;
+
+            if (media == null
+                    || !expected.equals(media.contentType())
+                    || media.sizeBytes() <= 0
+                    || media.sizeBytes() > limit) {
+                throw new AuthException(
+                    HttpStatus.CONFLICT,
+                    "advertisement.invalidStatus"
+                );
+            }
+        }
+
+        Instant now = Instant.now();
+
+        if ((ad.endsAt != null && !ad.endsAt.isAfter(now))
+                || (ad.startsAt != null
+                    && ad.endsAt != null
+                    && !ad.endsAt.isAfter(ad.startsAt))) {
+            throw new AuthException(
+                HttpStatus.BAD_REQUEST,
+                "advertisement.invalidSchedule"
+            );
+        }
+
+        ad.targetUrl = displayTarget(ad.targetUrl);
+
+        ad.status = Status.PUBLISHED;
+
+        return record(
+            ad, "PUBLISHED", actor, now,
+            settings.audienceMode
+                == AdvertisementDisplaySettings.AudienceMode.ALL_USERS
+                ? "Public audience publication"
+                : "Test audience publication"
+        );
+    }
+
     private Advertisement editable(UUID id, long revision) {
         locks.lock("advertisement:" + id);
         Advertisement ad = find(id);
@@ -198,6 +547,49 @@ class AdvertisementService {
         if (file != null) {
             ad.mediaId = assets.store(ad.id, file, now);
         }
+    }
+
+    private String displayTarget(String value) {
+        String normalized =
+            AdvertisementTargetPolicy.normalize(value);
+
+        if (normalized == null) {
+            return null;
+        }
+
+        if (normalized.startsWith("/products/")) {
+            return target(normalized);
+        }
+
+        String prefix = "/catalog?category=";
+
+        if (normalized.startsWith(prefix)) {
+            String identifier =
+                normalized.substring(prefix.length());
+
+            boolean exists = false;
+
+            try {
+                UUID categoryId = UUID.fromString(identifier);
+                exists = categories.existsById(categoryId);
+            } catch (IllegalArgumentException ignored) {
+                // The identifier may be a category slug.
+            }
+
+            if (!exists) {
+                exists = categories.findBySlug(identifier)
+                    .isPresent();
+            }
+
+            if (!exists) {
+                throw new AuthException(
+                    HttpStatus.BAD_REQUEST,
+                    "advertisement.invalidTarget"
+                );
+            }
+        }
+
+        return normalized;
     }
 
     private String target(String value) {

@@ -1,5 +1,9 @@
 package uz.osonmarket.payment;
 
+import uz.osonmarket.analytics.consent.AnalyticsPaymentEvents;
+import uz.osonmarket.analytics.repository.AnalyticsServerEventRepository.EventType;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import uz.osonmarket.chat.OrderChatNotices;
 
 import jakarta.persistence.EntityManager;
@@ -28,6 +32,9 @@ import uz.osonmarket.order.OrderOperationsService;
 
 @Service
 public class AdminPaymentReviewService {
+
+    @Autowired
+    private AnalyticsPaymentEvents analyticsPaymentEvents;
     private static final List<PaymentStatus> VISIBLE = List.of(PaymentStatus.SUBMITTED,
             PaymentStatus.UNDER_REVIEW, PaymentStatus.APPROVED, PaymentStatus.REJECTED, PaymentStatus.CANCELLED);
 
@@ -231,6 +238,26 @@ public class AdminPaymentReviewService {
         UUID orderId = terms(payment).orderId;
         UUID owner = jdbc.queryForObject("SELECT user_id FROM orders WHERE id = ?", UUID.class, orderId);
         events.publishEvent(new OrderChangedEvent(owner, orderId));
+
+        if (analyticsPaymentEvents != null
+                && owner != null
+                && entry.oldStatus != next) {
+
+            EventType analyticsType = switch (next) {
+                case APPROVED -> EventType.PAYMENT_SUCCEEDED;
+                case REJECTED -> EventType.PAYMENT_FAILED;
+                default -> null;
+            };
+
+            if (analyticsType != null) {
+                analyticsPaymentEvents.afterCommit(
+                        owner,
+                        payment.id,
+                        analyticsType,
+                        now,
+                        false);
+            }
+        }
     }
 
     private AdminPaymentReviewDto.Detail detail(Payment payment, PaymentPreparationService.Order order, UUID actor) {

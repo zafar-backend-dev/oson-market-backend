@@ -118,7 +118,8 @@ public class SecurityConfig {
     @Bean
     CorsConfigurationSource corsConfigurationSource(@Value("${app.cors-origin}") String origin,
             @Value("${app.local-frontend-origin}") String localOrigin,
-            @Value("${app.mobile-frontend-origins}") List<String> mobileOrigins) {
+            @Value("${app.mobile-frontend-origins}") List<String> mobileOrigins,
+        org.springframework.core.env.Environment environment) {
         var publicCors = new CorsConfiguration();
         publicCors.setAllowedOriginPatterns(List.of("http://*", "https://*"));
         publicCors.setAllowedOrigins(mobileOrigins);
@@ -129,6 +130,14 @@ public class SecurityConfig {
         var trustedOrigins = new java.util.LinkedHashSet<>(mobileOrigins);
         trustedOrigins.add(origin);
         trustedOrigins.add(localOrigin);
+
+        // STAGE_ADMIN_5_1
+        // Dedicated local admin frontend.
+        if (environment.acceptsProfiles(
+                org.springframework.core.env.Profiles.of("local-test"))) {
+            trustedOrigins.add("http://localhost:3001");
+            trustedOrigins.add("http://127.0.0.1:3001");
+        }
         var sessionCors = new CorsConfiguration(publicCors);
         sessionCors.setAllowedOriginPatterns(List.of());
         sessionCors.setAllowedOrigins(List.copyOf(trustedOrigins));
@@ -144,7 +153,27 @@ public class SecurityConfig {
             var matched = source.getCorsConfiguration(request);
             if (matched == null) return null;
             String supplied = request.getHeader(HttpHeaders.ORIGIN);
-            return supplied != null && matched.getAllowedOrigins().contains(supplied) ? matched : publicCors;
+            if (environment.acceptsProfiles(
+        org.springframework.core.env.Profiles.of("local-test"))
+        && !request.getRequestURI().equals("/api/auth/google/exchange")
+        && supplied != null
+        && (supplied.startsWith("https://")
+        || supplied.matches("http://(localhost|127\\.0\\.0\\.1):[0-9]+"))) {
+
+    var localCors = new CorsConfiguration(matched);
+
+    localCors.setAllowedOriginPatterns(List.of(
+        "http://localhost:[*]",
+        "https://localhost:[*]",
+        "http://127.0.0.1:[*]",
+        "https://127.0.0.1:[*]",
+        "https://*"
+    ));
+
+    return localCors;
+}
+
+return supplied != null && matched.getAllowedOrigins().contains(supplied) ? matched : publicCors;
         };
     }
 
@@ -156,6 +185,8 @@ public class SecurityConfig {
                 .csrf(c -> c.disable())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(a -> a
+                        .requestMatchers(HttpMethod.POST, "/api/v1/payments/hamyon/prepare",
+                                "/api/v1/payments/hamyon/complete").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/sign-in", "/api/auth/sign-in/verify",
                                 "/api/auth/sign-up", "/api/auth/sign-up/verify",
                                 "/api/auth/forgot-password", "/api/auth/reset-password",
@@ -164,7 +195,19 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/categories", "/api/categories/*", "/api/categories/*/image").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/catalog/tree", "/api/catalog/search", "/api/catalog/new-product-badge", "/api/catalog/products/*/images/*",
                                 "/api/catalog/brands/*/logo").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated()
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/favorites",
+                                "/api/favorites/*").authenticated()
+                        .requestMatchers(HttpMethod.PUT,
+                                "/api/favorites/*").authenticated()
+                        .requestMatchers(HttpMethod.DELETE,
+                                "/api/favorites/*").authenticated()
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/catalog/products/*/views").permitAll()
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/catalog/products/*/views",
+                                "/api/catalog/product-views/batch").permitAll()
+.requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/catalog/products/*/social", "/api/catalog/products/*/comments",
                                 "/api/catalog/products/*/comments/*/replies", "/api/catalog/products/*/comments/*/avatar").permitAll()
                         .requestMatchers("/api/catalog/products/*/like", "/api/catalog/products/*/comments",
@@ -174,6 +217,14 @@ public class SecurityConfig {
                                 "/api/catalog/products/*/comments/*/block-author").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/branches", "/api/branches/*/image").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/site/legal/*", "/api/site/logo", "/api/site/branding", "/api/site/brand-banner", "/api/site/about", "/api/site/android-release", "/api/site/advertisements", "/api/site/advertisements/*/media").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/site/advertisements/*/events").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/site/advertisements/*/package").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/public/contact-methods").permitAll()
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/admin/auth/sign-in",
+                                "/api/admin/auth/sign-in/verify",
+                                "/api/admin/auth/refresh",
+                                "/api/admin/auth/logout").permitAll()
                         .requestMatchers("/api/admin/**").access((authentication, context) -> {
                             boolean admin = authentication.get() instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken token
                                     && users.findById(UUID.fromString(token.getName()))
@@ -183,6 +234,14 @@ public class SecurityConfig {
                         .requestMatchers("/api/orders", "/api/orders/**",
                                 "/api/advertisement-notifications", "/api/advertisement-notifications/**").authenticated()
                         .requestMatchers("/api/profile", "/api/profile/**", "/api/users/delete-account/**", "/api/mobile/chat/**").authenticated()
+                        .requestMatchers("/api/presence/**").authenticated()
+                        .requestMatchers("/api/analytics/consent").authenticated()
+                .requestMatchers(
+                    "/api/analytics/sessions",
+                    "/api/analytics/sessions/*",
+                    "/api/analytics/sessions/*/duration",
+                    "/api/analytics/events"
+                ).authenticated()
                         .anyRequest().denyAll())
                 .exceptionHandling(e -> e
                         .authenticationEntryPoint((req, res, ex) -> unauthorized(res, locales.resolveLocale(req)))
@@ -202,7 +261,7 @@ public class SecurityConfig {
         var resolver = new MobileGoogleAuthorizationResolver(clients, exchange);
         return http.authorizeHttpRequests(a -> a.requestMatchers("/oauth2/authorization/google",
                         "/login/oauth2/code/google", "/error").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/ws/orders", "/ws/mobile/chat", "/ws/admin/chat", "/swagger-ui.html", "/swagger-ui/**",
+                        .requestMatchers(HttpMethod.GET, "/ws/orders", "/ws/mobile/chat", "/ws/admin/chat", "/ws/admin/analytics", "/swagger-ui.html", "/swagger-ui/**",
                                 "/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml").permitAll()
                         .anyRequest().denyAll())
                 .oauth2Login(o -> o

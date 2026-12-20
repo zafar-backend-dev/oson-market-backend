@@ -128,6 +128,131 @@ public class PasswordAuthService {
         return new SignInResult(issue(user.getEmail(), SIGN_IN, user, null, locale), null);
     }
 
+
+    // ADMIN-05.2-C.1
+    private static final String ADMIN_SIGN_IN = "admin-sign-in";
+    private static final String ADMIN_ATTEMPT = "admin-login-attempt";
+
+    @Transactional(noRollbackFor = AuthException.class)
+    public SignInResult signInAdmin(
+            String username, String email, String password, Locale locale) {
+
+        validatePasswordLength(password);
+
+        String identifier = normalize(username);
+        String suppliedEmail = normalize(email);
+
+        locks.lock("admin-login:global");
+
+        Instant now = Instant.now();
+
+        long globalAttempts = em.createQuery("""
+                select count(c) from AuthVerificationCode c
+                where c.purpose = :purpose
+                  and c.issuedAt > :since
+                """, Long.class)
+                .setParameter("purpose", ADMIN_ATTEMPT)
+                .setParameter("since", now.minusSeconds(60))
+                .getSingleResult();
+
+        if (globalAttempts >= 30) {
+            throw AuthException.cooldown(60);
+        }
+
+        User user = users.findByUsername(identifier).orElse(null);
+
+        String attemptKey = user != null
+                ? normalize(user.getEmail())
+                : identifier;
+
+        long accountAttempts = em.createQuery("""
+                select count(c) from AuthVerificationCode c
+                where c.purpose = :purpose
+                  and c.email = :email
+                  and c.issuedAt > :since
+                """, Long.class)
+                .setParameter("purpose", ADMIN_ATTEMPT)
+                .setParameter("email", attemptKey)
+                .setParameter("since", now.minusSeconds(900))
+                .getSingleResult();
+
+        if (accountAttempts >= 5) {
+            throw AuthException.cooldown(900);
+        }
+
+        var marker = new AuthVerificationCode();
+
+        marker.setEmail(attemptKey);
+        marker.setPurpose(ADMIN_ATTEMPT);
+        marker.setCodeHash(dummyHash);
+        marker.setAttempts(0);
+        marker.setIssuedAt(now);
+        marker.setExpiresAt(now.plusSeconds(900));
+        marker.setConsumedAt(now);
+
+        if (user != null) {
+            marker.setUser(user);
+            marker.setCredentialVersion(
+                    user.getCredentialVersion());
+        }
+
+        challenges.saveAndFlush(marker);
+
+        boolean validPassword = passwords.matches(
+                password,
+                user == null || user.getPasswordHash() == null
+                        ? dummyHash : user.getPasswordHash());
+
+        boolean validEmail = user != null
+                && user.getEmail() != null
+                && normalize(user.getEmail()).equals(suppliedEmail);
+
+        if (!validPassword || !validEmail || !active(user)
+                || user.getPasswordHash() == null
+                || ledger.contains(user.getId())) {
+
+            throw new AuthException(
+                    HttpStatus.UNAUTHORIZED,
+                    "auth.credentials");
+        }
+
+        if (!"ADMIN".equals(user.getRole())) {
+            throw new AuthException(
+                    HttpStatus.FORBIDDEN,
+                    "auth.forbidden");
+        }
+
+        return new SignInResult(
+                issue(user.getEmail(), ADMIN_SIGN_IN,
+                        user, null, locale),
+                null);
+    }
+
+    @Transactional(noRollbackFor = AuthException.class)
+    public AccessTokens.Token verifyAdminSignIn(
+            UUID id, String code) {
+
+        AuthVerificationCode challenge =
+                verify(id, code, ADMIN_SIGN_IN);
+
+        User user = currentUser(challenge);
+
+        if (!"ADMIN".equals(user.getRole())
+                || ledger.contains(user.getId())) {
+
+            consume(challenge);
+
+            throw new AuthException(
+                    HttpStatus.FORBIDDEN,
+                    "auth.forbidden");
+        }
+
+        consume(challenge);
+
+        return tokens.issueAdmin(user);
+    }
+
+
     public record SignInResult(UUID challengeId, AccessTokens.Token token) {
         public boolean requiresCode() { return challengeId != null; }
     }
@@ -469,7 +594,7 @@ public class PasswordAuthService {
         if (PUBLIC_DELETE.equals(purpose)) {
             if (user != null) deletionDelivery.afterCommit(email, code, locale);
         } else if (!RESET.equals(purpose) || user != null) {
-            mail.sendCode(email, purpose, code, ttlSeconds, locale);
+            mail.sendCode(email, ADMIN_SIGN_IN.equals(purpose) ? SIGN_IN : purpose, code, ttlSeconds, locale);
         }
         return challenge.getId();
     }

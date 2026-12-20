@@ -16,6 +16,9 @@ public interface PaymentBankCardRepository extends JpaRepository<PaymentBankCard
     @EntityGraph(attributePaths = "paymentMethod")
     List<PaymentBankCard> findAllByOrderByCreatedAtDescIdDesc();
 
+    @EntityGraph(attributePaths = "paymentMethod")
+    List<PaymentBankCard> findByActiveTrueAndRetiredAtIsNullOrderByCreatedAtDescIdDesc();
+
     boolean existsByPanHmac(byte[] panHmac);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

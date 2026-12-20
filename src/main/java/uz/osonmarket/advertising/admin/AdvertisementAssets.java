@@ -39,7 +39,7 @@ class AdvertisementAssets {
 
         boolean video = "video/mp4".equalsIgnoreCase(file.getContentType())
                 || name.toLowerCase(java.util.Locale.ROOT).endsWith(".mp4");
-        byte[] bytes = video ? mp4(file) : images.read(file).content();
+        byte[] bytes = video ? mp4(file) : AdvertisementImageOptimizer.optimize(file);
         var media = new AdvertisementMedia();
         media.id = UUID.randomUUID();
         media.advertisementId = advertisementId;

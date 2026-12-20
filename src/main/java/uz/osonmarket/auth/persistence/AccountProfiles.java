@@ -33,6 +33,39 @@ public class AccountProfiles {
         em.persist(user);
 
         populateProfile(user, firstName, lastName);
+
+        // STAGE_3_18_6_19_A
+        // Provision analytics identity for customer accounts.
+        if ("USER".equals(role)) {
+            em.flush();
+
+            em.createNativeQuery("""
+                INSERT INTO public.analytics_subjects
+                    (id, user_id)
+                VALUES (:subjectId, :userId)
+                ON CONFLICT (user_id) DO NOTHING
+                """)
+                .setParameter(
+                    "subjectId",
+                    java.util.UUID.randomUUID()
+                )
+                .setParameter("userId", user.getId())
+                .executeUpdate();
+
+            // STAGE_3_18_6_19_D
+            em.createNativeQuery("""
+                INSERT INTO public.analytics_consents
+                    (subject_id, analytics_allowed,
+                     personalization_allowed, policy_version)
+                SELECT id, FALSE, FALSE, 1
+                FROM public.analytics_subjects
+                WHERE user_id = :userId
+                ON CONFLICT (subject_id) DO NOTHING
+                """)
+                .setParameter("userId", user.getId())
+                .executeUpdate();
+        }
+
         return user;
     }
 
